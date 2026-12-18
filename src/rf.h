@@ -87,3 +87,9 @@ void rf_sleep(int on);			// battery saver: the receiver naps (1), wakes (0; then
 int rf_napping(void);
 void rf_counter(int on);		// Freq counter (experimental)
 int rf_counter_read(uint32_t *r0d, uint32_t *r0e);
+
+// Narrowband 400-406 MHz Radiosonde RX on FD6818
+void rf_nb_rx(uint32_t hz, int is_fsk, int wide_25k);
+void rf_nb_stop(void);
+int  rf_nb_rssi_dbm(void);
+uint16_t rf_nb_rssi_raw(void);

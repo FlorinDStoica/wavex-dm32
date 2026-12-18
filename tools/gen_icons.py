@@ -200,10 +200,19 @@ def image():      # SSTV: a picture (frame, sun, mountains)
     d.polygon([(P(5.5), P(21.5)), (P(12), P(13)), (P(16.5), P(18.5)), (P(19), P(16)), (P(24.5), P(21.5))], fill=255)
     return im
 
+def sonde403():   # Sonde403: weather balloon with payload box
+    im, d = new()
+    d.ellipse((P(8.5), P(2.5), P(21.5), P(15.5)), fill=255)
+    d.polygon([(P(12.5), P(15)), (P(17.5), P(15)), (P(15), P(17.5))], fill=255)
+    d.line((P(15), P(17.5), P(15), P(21.5)), fill=255, width=W(1.6))
+    d.rounded_rectangle((P(11), P(21.5), P(19), P(27.5)), radius=P(1.5), fill=255)
+    return im
+
 ICONS = [("radio", radio), ("scope", scope), ("scan", scan), ("chat", chat), ("contacts", contacts),
          ("recent", recent), ("zones", zones), ("channels", channels), ("gps", gps), ("aprs", aprs), ("sat", sat),
          ("fm", fm), ("weather", weather), ("repeat", repeat), ("tools", tools), ("settings", settings),
-         ("pager", pager), ("p25", p25), ("dual", dual), ("game", game), ("phone", phone), ("image", image), ("mail", mail)]
+         ("pager", pager), ("p25", p25), ("dual", dual), ("game", game), ("phone", phone), ("image", image), ("mail", mail),
+         ("sonde403", sonde403)]
 
 def pack(im, s):
     b = bytearray()

@@ -21,6 +21,9 @@
 #include "../src/dmr.h"
 #include "../src/ysf.h"
 #include "../src/dpmr.h"
+#include "../src/flash.h"
+#include "../src/sonde/sonde.h"
+#include "../src/sonde/sonde_int.h"
 void gps_power(int on) { (void)on; }
 void gps_poll(void) {}
 
@@ -317,6 +320,24 @@ int main(int argc, char **argv)
 				// as the discriminator's 8 kHz audio into the receiver, the app taking them as they come
 				void sim_ssdv_air(const char *f); sim_ssdv_air(t + 8); continue;
 			}
+			if (!strncmp(t, "sondeair:", 9)) { void sim_sonde_air(const char *p); sim_sonde_air(t + 9); continue; }
+			if (!strcmp(t, "sondestat")) {
+				if (sonde_st.frames_ok > 0) {
+					const sonde_data_t *d = &sonde_st.cur;
+					printf("SONDE|%s|%s|%d|%d|%d|%u|%u|", d->subtype, d->id, (int)d->lat_e5, (int)d->lon_e5, (int)d->alt_m, (unsigned)d->sats, (unsigned)sonde_st.frames_ok);
+				} else {
+					printf("SONDE|NONE|act=%u|t=%d|s=%u|b=%u|", (unsigned)sonde_st.active, (int)sonde_st.type, (unsigned)sonde_st.syncs, (unsigned)sonde_st.frames_bad);
+				}
+				continue;
+			}
+			if (!strcmp(t, "sondehist")) {
+				printf("SONDEHIST|%u|", (unsigned)sonde_st.hist_n);
+				for (int i = 0; i < sonde_st.hist_n; i++) {
+					printf("%s%s:%s", i ? "," : "", sonde_st.hist[i].subtype, sonde_st.hist[i].id);
+				}
+				printf("|");
+				continue;
+			}
 			if (!strncmp(t, "zone:", 5)) { radio_select(atoi(t + 5), 0); ui_redraw(); continue; }	// EA7JRS: tests: a zone, its first channel
 			if (!strncmp(t, "gpsat:", 6)) {	// EA7JRS: a fix at lat,lon (degrees): gpsat:36.53,-6.29
 				double la = atof(t + 6), lo = atof(strchr(t, ',') ? strchr(t, ',') + 1 : "0"); char g[120], b[130]; unsigned char x = 0;
@@ -497,4 +518,260 @@ void sim_ssdv_air(const char *fn)
 	}
 	if (nblk) ssdvrx_samples(blk, nblk);
 	ui_tick(10); ui_redraw();
+}
+
+static uint16_t sim_m10_crc(const uint8_t *bytes, int len)
+{
+	uint16_t cs = 0;
+	for (int i = 0; i < len; i++) {
+		uint8_t b = bytes[i], c1 = (uint8_t)(cs & 0xFFu);
+		b = (uint8_t)((b >> 1) | ((b & 1u) << 7));
+		b ^= (uint8_t)(b >> 2);
+		uint8_t t6 = (uint8_t)((b & 1u) ^ ((b >> 2) & 1u) ^ ((b >> 4) & 1u));
+		uint8_t t7 = (uint8_t)(((b >> 1) & 1u) ^ ((b >> 3) & 1u) ^ ((b >> 5) & 1u));
+		uint8_t t = (uint8_t)((b & 0x3Fu) | (t6 << 6) | (t7 << 7));
+		uint8_t s_hi = (uint8_t)((cs >> 8) << 1);
+		if (c1 & 0x80u) s_hi |= 1u;
+		uint8_t s_lo = (uint8_t)((c1 << 1) ^ t);
+		if (cs & 0x8000u) s_lo ^= 1u;
+		cs = (uint16_t)(((uint16_t)s_hi << 8) | s_lo);
+	}
+	return cs;
+}
+
+static uint8_t sim_dfm_hamming(uint8_t nib)
+{
+	static const uint8_t g_par[4] = { 0x0E, 0x0D, 0x0B, 0x07 };
+	uint8_t d = (uint8_t)(nib & 0x0Fu), p = 0;
+	for (int c = 0; c < 4; c++) {
+		uint8_t v = (uint8_t)(d & g_par[c]), bit = 0;
+		for (int b = 0; b < 4; b++) bit ^= (uint8_t)((v >> b) & 1u);
+		p = (uint8_t)((p << 1) | bit);
+	}
+	return (uint8_t)((d << 4) | p);
+}
+
+static void sim_dfm_interleave(const uint8_t *nib, int n_cw, uint8_t *out)
+{
+	memset(out, 0, (size_t)n_cw);
+	for (int c = 0; c < n_cw; c++) {
+		uint8_t cw = sim_dfm_hamming(nib[c]);
+		for (int b = 0; b < 8; b++) {
+			int bit_idx = b * n_cw + c;
+			if ((cw >> (7 - b)) & 1u) out[bit_idx >> 3] |= (uint8_t)(0x80u >> (bit_idx & 7));
+		}
+	}
+}
+
+static void sim_sonde_feed_96k(const float *a, int n96)
+{
+	int16_t blk[80]; int nblk = 0;
+	for (int i = 0; i < n96; i += 12) {
+		blk[nblk++] = (int16_t)a[i];
+		if (nblk == 80) { sonde_rx_samples(blk, nblk); nblk = 0; radio_tick(10); ui_tick(10); }
+	}
+	if (nblk) sonde_rx_samples(blk, nblk);
+	for (int ms = 0; ms < 200; ms += 10) { radio_tick(10); ui_tick(10); }
+	ui_redraw();
+}
+
+static void sim_sonde_feed_24k_modem(const float *a, int n96)
+{
+	sonde_ws_t *ws = sonde_ws();
+	int cnt = 0;
+	for (int i = 0; i < n96; i += 4) {
+		ws->ring[ws->wr & (SONDE_RING_N - 1u)] = (int16_t)a[i];
+		ws->wr++;
+		sonde_modem_push(ws);
+		if (++cnt >= 240) { cnt = 0; radio_tick(10); ui_tick(10); }
+	}
+	for (int ms = 0; ms < 200; ms += 10) { radio_tick(10); ui_tick(10); }
+	ui_redraw();
+}
+
+// Simulated 403.000 MHz Radiosonde baseband signal injector (8 kHz PCM -> sonde_rx_samples -> UI)
+void sim_sonde_air(const char *proto)
+{
+	void sim_station(int, uint32_t, int); void sim_stations(int);
+	sim_station(0, 403000000u, -92);
+	sim_stations(1);
+
+	static float a[120000], c[120000];
+	if (!strcmp(proto, "rs41")) {
+		static const uint8_t mask[64] = {
+			0x96,0x83,0x3E,0x51,0xB1,0x49,0x08,0x98, 0x32,0x05,0x59,0x0E,0xF9,0x44,0xC6,0x26,
+			0x21,0x60,0xC2,0xEA,0x79,0x5D,0x6D,0xA1, 0x54,0x69,0x47,0x0C,0xDC,0xE8,0x5C,0xF1,
+			0xF7,0x76,0x82,0x7F,0x07,0x99,0xA2,0x2C, 0x93,0x7C,0x30,0x63,0xF5,0x10,0x2E,0x61,
+			0xD0,0xBC,0xB4,0xB6,0x06,0xAA,0xF4,0x23, 0x78,0x6E,0x3B,0xAE,0xBF,0x7B,0x4C,0xC1,
+		};
+		static const uint8_t sync[8] = { 0x10,0xB6,0xCA,0x11,0x22,0x96,0x12,0xF8 };
+		uint8_t frame[320]; memset(frame, 0, sizeof(frame));
+		int p = 0x38;
+		// 0x79 STATUS subframe (22 bytes payload including "RS41-SG")
+		frame[p++] = 0x79; frame[p++] = 22;
+		uint8_t st[22]; memset(st, 0, sizeof(st));
+		st[0] = 0xD2; st[1] = 0x04; // frame 1234
+		memcpy(&st[2], "S4310512", 8);
+		st[10] = 29; // 2.9 V
+		memcpy(&st[12], "RS41-SG", 7);
+		memcpy(&frame[p], st, 22); p += 22;
+		uint16_t c1 = sonde_crc16_ccitt(st, 22, 0xFFFFu);
+		frame[p++] = (uint8_t)(c1 & 0xFFu); frame[p++] = (uint8_t)(c1 >> 8);
+		// 0x7B GPSPOS subframe (44.42680 N, 26.10250 E, 12450 m, climb +5.2 m/s, 11 sats)
+		double lat = 44.42680 * (M_PI_D / 180.0), lon = 26.10250 * (M_PI_D / 180.0), alt = 12450.0;
+		double sl = m_sin(lat), cl = m_cos(lat), so = m_sin(lon), co = m_cos(lon);
+		double N = 6378137.0 / m_sqrt(1.0 - 6.69437999014132e-3 * sl * sl);
+		int32_t x = (int32_t)((N + alt) * cl * co * 100.0);
+		int32_t y = (int32_t)((N + alt) * cl * so * 100.0);
+		int32_t z = (int32_t)((N * (1.0 - 6.69437999014132e-3) + alt) * sl * 100.0);
+		int16_t vx = (int16_t)(-so * 1850.0 + cl * co * 520.0);
+		int16_t vy = (int16_t)( co * 1850.0 + cl * so * 520.0);
+		int16_t vz = (int16_t)( sl * 520.0);
+		frame[p++] = 0x7B; frame[p++] = 19;
+		uint8_t gp[19]; memset(gp, 0, sizeof(gp));
+		memcpy(&gp[0], &x, 4); memcpy(&gp[4], &y, 4); memcpy(&gp[8], &z, 4);
+		memcpy(&gp[12], &vx, 2); memcpy(&gp[14], &vy, 2); memcpy(&gp[16], &vz, 2);
+		gp[18] = 11;
+		memcpy(&frame[p], gp, 19); p += 19;
+		uint16_t c2 = sonde_crc16_ccitt(gp, 19, 0xFFFFu);
+		frame[p++] = (uint8_t)(c2 & 0xFFu); frame[p++] = (uint8_t)(c2 >> 8);
+		for (int i = 0; i < 320; i++) frame[i] ^= mask[i & 63];
+		memcpy(frame, sync, 8);
+
+		uint8_t bits[320 * 8 + 200]; int nb = 0;
+		for (int i = 0; i < 120; i++) bits[nb++] = (uint8_t)(i & 1);
+		for (int i = 0; i < 320; i++) for (int b = 0; b < 8; b++) bits[nb++] = (frame[i] >> b) & 1u;
+		for (int i = 0; i < 40; i++) bits[nb++] = (uint8_t)(i & 1);
+		int up = 20, n96 = nb * up;
+		for (int i = 0; i < n96; i++) a[i] = bits[i / up] ? 4000.0f : -4000.0f;
+		for (int pass = 0; pass < 3; pass++) {
+			float acc = 0;
+			for (int i = 0; i < n96; i++) { acc += a[i]; if (i >= up) acc -= a[i - up]; c[i] = acc / up; }
+			memcpy(a, c, sizeof(float) * (size_t)n96);
+		}
+		sim_sonde_feed_96k(a, n96);
+	} else if (!strcmp(proto, "m10") || !strcmp(proto, "m20")) {
+		int is_m20 = !strcmp(proto, "m20");
+		uint8_t f[101]; memset(f, 0, sizeof(f));
+		int flen = is_m20 ? 70 : 101;
+		if (!is_m20) {
+			f[0] = 0x64u; f[1] = 0x9Fu; f[2] = 0x20u;
+			f[14] = 0x20; f[18] = 0x10;
+			int32_t alt_mm = 12345000;
+			f[22] = (uint8_t)(alt_mm >> 24); f[23] = (uint8_t)(alt_mm >> 16);
+			f[24] = (uint8_t)(alt_mm >> 8);  f[25] = (uint8_t)alt_mm;
+			f[28] = 0x01; f[29] = 0x2C; f[30] = 10;
+			f[95] = 0x01; f[96] = 0xE2; f[97] = 0x40;
+			uint16_t cs = sim_m10_crc(f + 1, 98);
+			f[99] = (uint8_t)(cs >> 8); f[100] = (uint8_t)(cs & 0xFFu);
+		} else {
+			f[0] = 0x45u; f[1] = 0x20u; f[2] = 42;
+			int32_t lat = 44500000, lon = 26100000, alt = 8500000;
+			memcpy(&f[28], &lat, 4); memcpy(&f[32], &lon, 4); memcpy(&f[36], &alt, 4);
+			f[46] = 8; f[65] = 0x01; f[66] = 0x86; f[67] = 0xA0;
+			uint16_t cs = sim_m10_crc(f + 1, 67);
+			f[68] = (uint8_t)(cs >> 8); f[69] = (uint8_t)(cs & 0xFFu);
+		}
+		int n96 = 0;
+		for (int i = 0; i < 64; i++) {
+			for (int k = 0; k < 10; k++) a[n96++] = (i & 1) ? 4000.0f : -4000.0f;
+			for (int k = 0; k < 10; k++) a[n96++] = (i & 1) ? -4000.0f : 4000.0f;
+		}
+		for (int i = 0; i < flen; i++) {
+			for (int b = 7; b >= 0; b--) {
+				int bit = (f[i] >> b) & 1;
+				for (int k = 0; k < 10; k++) a[n96++] = bit ? 4000.0f : -4000.0f;
+				for (int k = 0; k < 10; k++) a[n96++] = bit ? -4000.0f : 4000.0f;
+			}
+		}
+		for (int k = 0; k < 400; k++) a[n96++] = 0.0f;
+		for (int pass = 0; pass < 2; pass++) {
+			float acc = 0;
+			for (int i = 0; i < n96; i++) { acc += a[i]; if (i >= 8) acc -= a[i - 8]; c[i] = acc / 8.0f; }
+			memcpy(a, c, sizeof(float) * (size_t)n96);
+		}
+		sim_sonde_feed_24k_modem(a, n96);
+	} else if (!strcmp(proto, "dfm")) {
+		uint8_t fr[2][33];
+		uint8_t conf[7] = { 0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0xD };
+		// lat = 44.42680 deg -> 444268000 = 0x1A7AFDE0, alt = 9800 m -> 980000 = 0x000EF420, lon = 26.10250 deg -> 261025000 = 0x0F8EECE8
+		uint8_t d_lat[13] = { 0x1,0xA,0x7,0xA,0xF,0xD,0xE,0x0, 0x0,0x5,0xDC>>4,0xDC&15, 0x2 };
+		uint8_t d_lon[13] = { 0x0,0xF,0x8,0xE,0xE,0xC,0xE,0x8, 0x0,0x0,0x0,0x0, 0x3 };
+		uint8_t d_alt[13] = { 0x0,0x0,0x0,0xE,0xF,0x4,0x2,0x0, 0x0,0x1,0xC,0x2, 0x4 };
+		sim_dfm_interleave(conf, 7, &fr[0][0]); sim_dfm_interleave(d_lat, 13, &fr[0][7]); sim_dfm_interleave(d_alt, 13, &fr[0][20]);
+		sim_dfm_interleave(conf, 7, &fr[1][0]); sim_dfm_interleave(d_lon, 13, &fr[1][7]); sim_dfm_interleave(d_alt, 13, &fr[1][20]);
+		int n96 = 0;
+		double pos = 0.0;
+		for (int fi = 0; fi < 2; fi++) {
+			uint8_t pkt[35]; pkt[0] = 0x45u; pkt[1] = 0xCFu; memcpy(&pkt[2], fr[fi], 33);
+			for (int i = 0; i < 32; i++) {
+				int bit = i & 1;
+				for (int h = 0; h < 2; h++) {
+					pos += 19.2; int cnt = (int)pos; pos -= cnt;
+					float v = (bit ^ h) ? 4000.0f : -4000.0f;
+					for (int k = 0; k < cnt && n96 < 119000; k++) a[n96++] = v;
+				}
+			}
+			for (int i = 0; i < 35; i++) {
+				for (int b = 7; b >= 0; b--) {
+					int bit = (pkt[i] >> b) & 1;
+					for (int h = 0; h < 2; h++) {
+						pos += 19.2; int cnt = (int)pos; pos -= cnt;
+						float v = (bit ^ h) ? 4000.0f : -4000.0f;
+						for (int k = 0; k < cnt && n96 < 119000; k++) a[n96++] = v;
+					}
+				}
+			}
+		}
+		for (int k = 0; k < 400 && n96 < 119900; k++) a[n96++] = 0.0f;
+		for (int pass = 0; pass < 2; pass++) {
+			float acc = 0;
+			for (int i = 0; i < n96; i++) { acc += a[i]; if (i >= 12) acc -= a[i - 12]; c[i] = acc / 12.0f; }
+			memcpy(a, c, sizeof(float) * (size_t)n96);
+		}
+		sim_sonde_feed_96k(a, n96);
+	} else if (!strcmp(proto, "imet4")) {
+		uint8_t gps_p[19]; memset(gps_p, 0, sizeof(gps_p));
+		gps_p[0] = 0x01; gps_p[1] = 0x02;
+		float fla = 44.42680f, flo = 26.10250f;
+		memcpy(&gps_p[2], &fla, 4); memcpy(&gps_p[6], &flo, 4);
+		uint16_t alt_u = 5500 + 5000; memcpy(&gps_p[10], &alt_u, 2);
+		gps_p[12] = 9;
+		uint16_t cg = sonde_crc16_ccitt(gps_p, 17, 0xFFFFu);
+		gps_p[17] = (uint8_t)(cg >> 8); gps_p[18] = (uint8_t)(cg & 0xFFu);
+
+		uint8_t ptu_p[17]; memset(ptu_p, 0, sizeof(ptu_p));
+		ptu_p[0] = 0x01; ptu_p[1] = 0x01; ptu_p[2] = 10; ptu_p[3] = 0;
+		ptu_p[4] = 0x50; ptu_p[5] = 0xC3; ptu_p[6] = 0x00; // 500.0 hPa
+		int16_t tc = -1520; memcpy(&ptu_p[7], &tc, 2);
+		uint16_t rh = 4500; memcpy(&ptu_p[9], &rh, 2);
+		uint16_t cp = sonde_crc16_ccitt(ptu_p, 15, 0xFFFFu);
+		ptu_p[15] = (uint8_t)(cp >> 8); ptu_p[16] = (uint8_t)(cp & 0xFFu);
+
+		uint8_t stream[36]; memcpy(stream, gps_p, 19); memcpy(stream + 19, ptu_p, 17);
+		double ph = 0.0, spb = 8000.0 / 1200.0, acc = 0.0;
+		int16_t blk[80]; int nblk = 0;
+		// 20 ms idle mark (1200 Hz)
+		for (int i = 0; i < 160; i++) {
+			ph += 2.0 * M_PI_D * 1200.0 / 8000.0;
+			blk[nblk++] = (int16_t)(8000.0 * m_sin(ph));
+			if (nblk == 80) { sonde_rx_samples(blk, nblk); nblk = 0; radio_tick(10); ui_tick(10); }
+		}
+		for (int bi = 0; bi < 36; bi++) {
+			uint8_t b = stream[bi];
+			for (int k = 0; k < 10; k++) {
+				int bit = (k == 0) ? 0 : (k == 9) ? 1 : ((b >> (k - 1)) & 1);
+				double f_hz = bit ? 1200.0 : 2200.0;
+				acc += spb; int ns = (int)acc; acc -= ns;
+				for (int s = 0; s < ns; s++) {
+					ph += 2.0 * M_PI_D * f_hz / 8000.0;
+					blk[nblk++] = (int16_t)(8000.0 * m_sin(ph));
+					if (nblk == 80) { sonde_rx_samples(blk, nblk); nblk = 0; radio_tick(10); ui_tick(10); }
+				}
+			}
+		}
+		if (nblk) sonde_rx_samples(blk, nblk);
+		for (int ms = 0; ms < 200; ms += 10) { radio_tick(10); ui_tick(10); }
+		ui_redraw();
+	}
 }
