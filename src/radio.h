@@ -227,6 +227,7 @@ int radio_dgid_sent(int *from);	// the YSF DG-ID sent now; from 0 as heard, 1 Re
 void radio_dgid_typed(int d);		// a DG-ID typed in Reflectors (-1: as heard); it beats the channel's until another channel
 int radio_dgid_cmd(void);		// the DG-ID of a WIRES-X command (00 on a channel with its own: YSFGateway)
 void radio_sonde(int on, uint32_t hz, int wide_25k);
+void radio_ism433(int on, uint32_t hz, int is_fsk);
 int radio_dstar_via(char rpt1[9], char rpt2[9]);	// D-STAR through a gateway: its RPT1 / RPT2 (0: direct)
 int radio_ds_route(char rpt1[9], char rpt2[9]);	// 1.7: the same for the route in use (the channel's own, else the radio's)
 const chan_t *radio_dch(void);			// 1.7: the channel in use (0 on the VFO)

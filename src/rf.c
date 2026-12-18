@@ -551,7 +551,8 @@ void radio_duty_add(uint32_t ms);
 static uint16_t tx_drive, r24;
 static uint32_t tx_hz;
 static uint8_t  nb_active;
-int rf_transmitting(void) { return txing; }
+static uint8_t  ism_active, ism_txing, ism_fsk, ism_wide;
+int rf_transmitting(void) { return txing || ism_txing; }
 void rf_vox_listen(int on)		// 1.1.3: see vox_route
 {
 	vox_route = on;
@@ -563,7 +564,7 @@ int rf_mic_level(void) { return txing && section != '-' ? (int)(fd_rd(0x64) & 0x
 static uint16_t r37_awake; static int napping;
 void rf_sleep(int on)
 {
-	if (section == '-' || txing || on == napping) return;
+	if (section == '-' || txing || ism_txing || on == napping) return;
 	// 1.1.2: section B naps with its own words (RadioFoundry, hardware-dm32.md 8.10): 0x9D00 in DMR, 0x9D17 in FM, and wakes
 	// with 0x9D1F. A's 0x1D00 cleared B's bit 15, which its synthesizer needs to lock
 	if (on) {
@@ -576,7 +577,7 @@ int rf_napping(void) { return napping; }
 // 1.2.1: every few ms from the main loop: a "found" or "tail" flag that shows only briefly is kept for the next rf_poll
 void rf_sub_peek(void)
 {
-	if (section == '-' || txing || nb_active || napping || dmr_mode || cur_am || !(cur_tone || cur_dcs) || cur_tone == 0xFFFF) return;
+	if (section == '-' || txing || ism_txing || nb_active || ism_active || napping || dmr_mode || cur_am || !(cur_tone || cur_dcs) || cur_tone == 0xFFFF) return;
 	uint16_t c = fd_rd(0x0C);
 	if (SUB_FOUND(c)) sub_seen |= 1;
 	if (SUB_TAIL(c)) sub_seen |= 2;
@@ -636,7 +637,7 @@ const char *rf_tx_why(uint32_t hz, int digital)
 
 int rf_tx_on(uint32_t hz, int wide, int power, int tone, uint16_t value)
 {
-	if (section == '-' || txing) return 0;
+	if (section == '-' || txing || ism_txing) return 0;
 	if (!tx_policy_ok(hz, 0)) return 0;
 	if (!tx_hw_ok(hz)) return 0;
 	if (open_now) { speaker(0); open_now = 0; rf.open = 0; }
@@ -967,4 +968,170 @@ int rf_nb_rssi_dbm(void)
 {
 	if (section == '-') return -160;
 	return (int)(rf_nb_rssi_raw() >> 1) - 160 - (section == 'B' ? RSSI_B_DB : 0);
+}
+
+// ---- Narrowband 433.92 MHz ISM RX/TX on FD6818 ----
+static uint32_t ism_rx_hz, ism_tx_hz;
+static uint16_t ism_tx_drive;
+static uint16_t ism_f_lo_l, ism_f_lo_h, ism_f_hi_l, ism_f_hi_h;
+static uint16_t ism_saved_43, ism_saved_47, ism_saved_48, ism_saved_2b, ism_saved_7e, ism_saved_4a, ism_saved_3f, ism_saved_13;
+
+void rf_ism_rx(uint32_t hz, int is_fsk, int wide_25k)
+{
+	if (section == '-' || !hz) return;
+	if (napping) rf_sleep(0);
+	pa_safe();
+	if (open_now) { speaker(0); open_now = 0; rf.open = 0; }
+	if (!ism_active) {
+		ism_saved_43 = fd_rd(0x43);
+		ism_saved_47 = fd_rd(0x47);
+		ism_saved_48 = fd_rd(0x48);
+		ism_saved_2b = fd_rd(0x2B);
+		ism_saved_7e = fd_rd(0x7E);
+		ism_saved_4a = fd_rd(0x4A);
+		ism_saved_3f = fd_rd(0x3F);
+		ism_saved_13 = fd_rd(0x13);
+	}
+	pin_out(PIN_UHF_LNA, !atten && hz >= UHF_FROM);
+	pin_out(PIN_VHF_LNA, !atten && hz < UHF_FROM);
+	set_freq(hz);
+	fd_wr(0x51, 0x0000);
+	fd_wr(0x43, wide_25k ? 0x3028 : (section == 'B' ? 0x3048 : 0x4048));
+	fd_wr(0x2B, 0x0700);
+	fd_wr(0x7E, 0xB03F);
+	fd_wr(0x3F, 0x0000);
+	if (!is_fsk) {
+		fd_wr(0x47, 0x6740);
+		fd_wr(0x13, 0x03FF);
+		fd_wr(0x4A, 0x5450);
+	} else if (section == 'B') {
+		fd_wr(0x13, 0x03DF);
+		fd_wr(0x4A, ism_saved_4a);
+		fd_wr(0x47, 0x6943);
+		fd_wr(0x48, 0xB2FD);
+		fd_wr(0x73, B_AFC_OFF);
+	} else {
+		fd_wr(0x13, 0x037E);
+		fd_wr(0x4A, ism_saved_4a);
+		fd_wr(0x47, 0x0140);
+		fd_wr(0x48, 0xBBBF);
+	}
+	if (section == 'A') fd_wr(0x37, 0x1F0F);
+	state_rx();
+	pin_out(PIN_SPK_SRC, 0);
+	pin_out(PIN_AUDIO_SEL, 0);
+	ism_active = 1;
+	ism_fsk = (uint8_t)(is_fsk != 0);
+	ism_wide = (uint8_t)(wide_25k != 0);
+	ism_rx_hz = hz;
+	cur_hz = hz;
+	cur_tone = 0xFFFF; cur_dcs = 0;
+	rf.hz = hz;
+	rf.am = (uint8_t)(!is_fsk);
+}
+
+void rf_ism_stop(void)
+{
+	if (ism_txing) rf_ism_tx_end();
+	if (!ism_active) return;
+	fd_wr(0x43, ism_saved_43);
+	fd_wr(0x47, ism_saved_47);
+	fd_wr(0x48, ism_saved_48);
+	fd_wr(0x2B, ism_saved_2b);
+	fd_wr(0x7E, ism_saved_7e);
+	fd_wr(0x4A, ism_saved_4a);
+	fd_wr(0x3F, ism_saved_3f);
+	fd_wr(0x13, ism_saved_13);
+	if (section == 'B') fd_wr(0x73, B_AFC_ON);
+	if (section == 'A') fd_wr(0x37, 0x1F0F);
+	if (fm_rx_db) fm_af();
+	ism_active = 0;
+	cur_tone = 0xFFFF;
+}
+
+uint16_t rf_ism_rssi_raw(void)
+{
+	if (section == '-') return 0;
+	return fd_rd(0x67) & 0x1FFu;
+}
+
+int rf_ism_rssi_dbm(void)
+{
+	if (section == '-') return -160;
+	return (int)(rf_ism_rssi_raw() >> 1) - 160 - (section == 'B' ? RSSI_B_DB : 0);
+}
+
+int rf_ism_tx_begin(uint32_t hz, int is_fsk, int power, uint16_t dev_hz)
+{
+	if (section == '-' || txing || ism_txing) return 0;
+	if (hz >= 400000000u && hz <= 406100000u) return 0;
+	if (!tx_policy_ok(hz, 1)) return 0;
+	if (napping) rf_sleep(0);
+	pin_out(PIN_VHF_LNA, 0);
+	pin_out(PIN_UHF_LNA, 0);
+	c7_audio_off();
+	c7_fm_idle();
+	uint16_t low_drv = cal_drive(hz, 0);
+	ism_tx_drive = (power < 0) ? (uint16_t)(low_drv / 3u) : low_drv;
+	uint32_t hz_lo = hz - dev_hz;
+	uint32_t hz_hi = hz + dev_hz;
+	uint32_t f_lo = ((uint32_t)((int64_t)hz_lo + (int64_t)hz_lo * trim_t / 10000000) + 5u) / 10u;
+	uint32_t f_hi = ((uint32_t)((int64_t)hz_hi + (int64_t)hz_hi * trim_t / 10000000) + 5u) / 10u;
+	ism_f_lo_l = (uint16_t)(f_lo & 0xFFFFu); ism_f_lo_h = (uint16_t)(f_lo >> 16);
+	ism_f_hi_l = (uint16_t)(f_hi & 0xFFFFu); ism_f_hi_h = (uint16_t)(f_hi >> 16);
+	set_freq(hz);
+	fd_wr(0x51, 0x0000);
+	fd_wr(0x52, 0x028F);
+	fd_wr(0x2B, 0x0700);
+	fd_wr(0x7E, 0xB03F);
+	fd_wr(0x43, 0x3028);
+	if (section == 'A') { fd_wr(0x3F, 0x0000); fd_wr(0x40, 0x34EA); fd_wr(0x37, 0x1D0F); }
+	if (cal_valid()) fd_wr(0x40, (uint16_t)((section == 'B' ? 0x3480 : 0x3400) + cal_reg40(hz)));
+	if (section == 'B') { fd_wr(0x28, 0x0A40); fd_wr(0x37, 0x9D1F); fd_wr(0x30, 0x0200); }
+	fd_wr(0x30, 0xC1FE);
+	fd_wr(0x50, 0xBB18);
+	delay_ms(1);
+	if (!locked(10)) {
+		fd_wr(0x30, 0x0000);
+		if (section == 'A') fd_wr(0x37, 0x1F0F);
+		rf.pll_fail++;
+		if (ism_rx_hz) rf_ism_rx(ism_rx_hz, ism_fsk, ism_wide);
+		c7_tap(1);
+		return 0;
+	}
+	DAC_PD &= ~0x02u;
+	DAC_B = is_fsk ? ism_tx_drive : 0;
+	pin_out(hz >= UHF_FROM ? PIN_UHF_PA : PIN_VHF_PA, 1);
+	ism_txing = 1;
+	ism_tx_hz = hz;
+	tx_since = millis();
+	return 1;
+}
+
+void rf_ism_tx_ook(int mark)
+{
+	DAC_B = mark ? ism_tx_drive : 0;
+}
+
+void rf_ism_tx_fsk(int high)
+{
+	uint32_t psr = irq_off();
+	fd_wr(0x38, high ? ism_f_hi_l : ism_f_lo_l);
+	if (ism_f_hi_h != ism_f_lo_h) fd_wr(0x39, high ? ism_f_hi_h : ism_f_lo_h);
+	irq_restore(psr);
+}
+
+void rf_ism_tx_end(void)
+{
+	if (!ism_txing) return;
+	DAC_B = 0;
+	pa_safe();
+	DAC_PD |= 0x02u;
+	fd_wr(0x50, 0xBB18);
+	fd_wr(0x30, 0x0000);
+	if (section == 'A') fd_wr(0x37, 0x1F0F);
+	ism_txing = 0;
+	radio_duty_add(millis() - tx_since);
+	if (ism_rx_hz) rf_ism_rx(ism_rx_hz, ism_fsk, ism_wide);
+	c7_tap(1);
 }

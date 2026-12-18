@@ -57,6 +57,7 @@
 #include "dstar.h"
 #include "cal.h"
 #include "sonde/sonde.h"
+#include "ism/ism433.h"
 
 #include "version.h"
 #define VERSION WAVEX_VERSION
@@ -66,7 +67,7 @@ radio_view_t rv;
 enum { S_HOME, S_APPS, S_SETTINGS, S_ABOUT, S_APP, S_PIN, S_PC };	// S_PC (1.3.1): the PC at work over the cable
 enum { A_P25, A_SCOPE, A_SCAN, A_CONTACTS, A_ZONES, A_CHANNELS, A_RECENT, A_APRS, A_SAT, A_WEATHER, A_REPEAT,
        A_FM, A_PAGER, A_DUAL, A_CLOCK, A_TOOLS, A_TEXT, A_GPS, A_KEYTEST, A_RADIOCHK, A_SIGNALS, A_HUNT, A_GAME, A_RSSI, A_TONE, A_MORSE, A_CALL, A_REF, A_LIGHT, A_CB, A_CLONE, A_SMETER, A_WAYPT, A_DTMF, A_WIRESX, A_NET,
-       A_CHEDIT, A_FIND, A_VOR, A_FCOUNT, A_TRACKAPP, A_WXALERT, A_NUMENT, A_SSTV, A_DMRCHK, A_GW, A_SSDV, A_MSGS, A_INBOX, A_DV, A_CHATS, A_IMAGES, A_SONDE, A_NONE };	// A_GW: Reflectors (gw.inc, EA7JRS); A_SSDV: SSDV images (ssdv.inc, EA7JRS)
+       A_CHEDIT, A_FIND, A_VOR, A_FCOUNT, A_TRACKAPP, A_WXALERT, A_NUMENT, A_SSTV, A_DMRCHK, A_GW, A_SSDV, A_MSGS, A_INBOX, A_DV, A_CHATS, A_IMAGES, A_SONDE, A_ISM433, A_NONE };	// A_GW: Reflectors (gw.inc, EA7JRS); A_SSDV: SSDV images (ssdv.inc, EA7JRS)
 static int set_grp = -1, set_grp_i;
 #define QGRP 11		// Quick settings (remko janse, PR #153; a key action, SK2 held on a new radio): the channel's own rows first
 #define QGRP2 12	// its "More settings": GPS, cable, power ... (the same for every mode)
@@ -1299,6 +1300,7 @@ static const app_t apps[] = {
 	{ "IMAGES", IC_IMAGE, C_TEAL, A_IMAGES },	// last, so the website's hide mask keeps its bits (EA7JRS, PR #123: SSTV and SSDV)
 	{ "MESSAGES", IC_MAIL, C_GREEN, A_MSGS },	// EA7JRS: the inbox, APRS messages, the Pager, Text (after SSTV: the bits before keep theirs)
 	{ "RSONDE", IC_SONDE403, C_CYAN, A_SONDE },
+	{ "ISM433", IC_ISM433, C_ORANGE, A_ISM433 },
 };
 static const app_t dock[] = {
 	{ "CALL", IC_PHONE, C_GREEN, A_CALL }, { "TEXT", IC_CHAT, C_PURPLE, A_TEXT }, { "RADIO", IC_RADIO, C_BLUE, A_NONE },
@@ -3468,6 +3470,7 @@ static uint8_t chat_from_ct; static void chats_with(uint32_t peer, int group);	/
 #include "ssdv.h"
 #include "ssdv.inc"		// APRS+: SSDV pictures in FSK (Copyright (C) 2026 Manuel - EA7JRS)
 #include "sonde/sonde_ui.inc"
+#include "ism/ism433_ui.inc"
 
 // ---- SSTV. The picture (sstv.c) is drawn line by line as it comes, 220 x 176 below the title; it isn't kept
 // in RAM (there is no room), so it stays only while this app is open. Its frequency is kept in saved.x[60..63]
@@ -3590,6 +3593,7 @@ static void app_draw(void)
 	case A_GW: gw_open(); return;
 	case A_SSDV: ssdv_open(); return;
 	case A_SONDE: sonde_ui_open(); return;
+	case A_ISM433: ism_ui_open(); return;
 	case A_MSGS: msgs_draw(); return;	// EA7JRS
 	case A_INBOX: inbox_draw(1); return;
 	case A_CHATS: chats_draw(); return;
@@ -3636,6 +3640,7 @@ static void leave_active_app(void)
 	if (app_id == A_GW) gw_leave();
 	if (app_id == A_SSDV) ssdv_leave();
 	if (app_id == A_SONDE) sonde_ui_leave();
+	if (app_id == A_ISM433) ism_ui_leave();
 	if (app_id == A_SSTV) { radio_decoders(0); radio_force_fm(0); sstv_restore(); }
 	if (app_id == A_HUNT) rf_atten(0);
 	if (app_id == A_SCOPE || app_id == A_HUNT) scope_stop();
@@ -3645,10 +3650,11 @@ static void leave_active_app(void)
 static void open_app(int id)
 {
 	fm_from_key = 0; fm_list = 0; msg_from = 0;	// (EA7JRS: MESSAGES sets it again after)
-	if (fm_on && id == A_SONDE) fm_toggle();
+	if (fm_on && (id == A_SONDE || id == A_ISM433)) fm_toggle();
 	if (screen == S_APP && app_id == A_GW && id != A_GW) gw_leave();
 	if (screen == S_APP && app_id == A_SSDV && id != A_SSDV) ssdv_leave();
 	if (screen == S_APP && app_id == A_SONDE && id != A_SONDE) sonde_ui_leave();
+	if (screen == S_APP && app_id == A_ISM433 && id != A_ISM433) ism_ui_leave();
 	if (screen == S_APP && app_id == A_SSTV && id != A_SSTV) { radio_decoders(0); radio_force_fm(0); sstv_restore(); }	// (EA7JRS)
 	screen = S_APP;
 	app_id = id;
@@ -3707,6 +3713,7 @@ static void app_leave(void)
 	if (app_id == A_PAGER) pager_restore();	// 1.2
 	if (app_id == A_SSDV) ssdv_leave();	// APRS+ (EA7JRS)
 	if (app_id == A_SONDE) sonde_ui_leave();
+	if (app_id == A_ISM433) ism_ui_leave();
 	if (app_id == A_HUNT) rf_atten(0);		// 1.5: the attenuator is Hunt's alone (before scope_stop retunes)
 	if (app_id == A_SCOPE || app_id == A_HUNT) scope_stop();
 	if (app_id == A_TEXT) radio_text_listen(0);
@@ -3784,6 +3791,7 @@ static void app_key(int k)
 		if (app_id == A_GW) { if (!gw_back()) dvapps_back(A_GW); return; }
 		if (app_id == A_SSDV || app_id == A_SSTV) { images_back(app_id); return; }	// EA7JRS (PR #123): back to IMAGES
 		if (app_id == A_SONDE) { if (!sonde_ui_back()) app_leave(); return; }
+		if (app_id == A_ISM433) { if (!ism_ui_back()) app_leave(); return; }
 		if (app_id == A_NET) { open_app(A_TOOLS); return; }
 		if (app_id == A_CHANNELS && zone_count() > 1) { open_app(A_ZONES); return; }
 		app_leave(); return;
@@ -3889,6 +3897,7 @@ static void app_key(int k)
 	case A_GW: gw_key(k); return;
 	case A_SSDV: ssdv_key(k); return;
 	case A_SONDE: sonde_ui_key(k); return;
+	case A_ISM433: ism_ui_key(k); return;
 	case A_NET: net_key(k); return;
 	case A_FIND: find_key(k); return;
 	case A_TRACKAPP: trackapp_key(k); return;
@@ -4548,6 +4557,7 @@ void ui_ptt(int down)
 	if (down) radio_wake();
 	if (screen == S_PIN && !pin_new) return;		// locked until the PIN
 	if (screen == S_APP && app_id == A_SONDE) { if (down) toast("RSonde: RX only"); return; }
+	if (screen == S_APP && app_id == A_ISM433) { ism_ui_ptt(down); return; }
 	if (latch_on()) { if (!down) return; down = !rv.tx; }
 	if (down) {
 		if (fm_on) fm_toggle();		// broadcast FM pauses for a transmission
@@ -4998,6 +5008,7 @@ void ui_tick(uint32_t ms)
 	  if (inbox_seq != ib_seq) { ib_seq = inbox_seq; if (screen == S_APPS) apps_draw(); else if (screen == S_APP && (app_id == A_INBOX || app_id == A_MSGS) && inbox_seq != inbox_drawn_seq) app_draw(); } }	// (not again for what it showed when opened)
 	keys11_tick(ms); star_tick(ms); gw_tick(ms); contacts_tick(ms); ssdv_tick(); mt_ms += ms; del_ms += ms; tr_clear_ms += ms; if (skip_ms < 999999) skip_ms += ms;
 	if (screen == S_APP && app_id == A_SONDE) sonde_ui_tick(ms);
+	if (screen == S_APP && app_id == A_ISM433) ism_ui_tick(ms);
 	wx_same_tick(ms); wxalert_tick(ms); sleep11_tick(ms); pass_alarm_tick(ms);
 	dmrchk_track(ms);
 	if (screen == S_APP && app_id == A_DMRCHK && !toast_ms && (dck_acc += ms) >= 250) { dck_acc = 0; dmrchk_draw(0); }

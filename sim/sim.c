@@ -24,6 +24,8 @@
 #include "../src/flash.h"
 #include "../src/sonde/sonde.h"
 #include "../src/sonde/sonde_int.h"
+#include "../src/ism/ism433.h"
+#include "../src/ism/ism433_bits.h"
 void gps_power(int on) { (void)on; }
 void gps_poll(void) {}
 
@@ -334,6 +336,24 @@ int main(int argc, char **argv)
 				printf("SONDEHIST|%u|", (unsigned)sonde_st.hist_n);
 				for (int i = 0; i < sonde_st.hist_n; i++) {
 					printf("%s%s:%s", i ? "," : "", sonde_st.hist[i].subtype, sonde_st.hist[i].id);
+				}
+				printf("|");
+				continue;
+			}
+			if (!strncmp(t, "ismair:", 7)) { void sim_ism_air(const char *p); sim_ism_air(t + 7); continue; }
+			if (!strcmp(t, "ismstat")) {
+				if (ism_st.hist_n > 0) {
+					const ism_result_t *r = &ism_st.hist[0];
+					printf("ISM|%s|0x%X|%d|%u|%u|%u|", r->model, (unsigned)r->id, (int)r->temp_c_x10, (unsigned)r->humidity, (unsigned)r->crc_ok, (unsigned)ism_st.rx_decoded);
+				} else {
+					printf("ISM|NONE|");
+				}
+				continue;
+			}
+			if (!strcmp(t, "ismhist")) {
+				printf("ISMHIST|%u|", (unsigned)ism_st.hist_n);
+				for (int i = 0; i < ism_st.hist_n; i++) {
+					printf("%s%s", i ? "," : "", ism_st.hist[i].model);
 				}
 				printf("|");
 				continue;
@@ -774,4 +794,88 @@ void sim_sonde_air(const char *proto)
 		for (int ms = 0; ms < 200; ms += 10) { radio_tick(10); ui_tick(10); }
 		ui_redraw();
 	}
+}
+
+// Simulated 433.9200 MHz ISM433 baseband signal injector (8 kHz PCM -> ism433_rx_samples -> UI)
+void sim_ism_air(const char *proto)
+{
+	void sim_station(int, uint32_t, int); void sim_stations(int);
+	sim_station(0, 433920000u, -78);
+	sim_stations(1);
+
+	ism_dec_id_t dec = ISM_DEC_NEXUS;
+	uint8_t raw[12] = { 0 };
+	uint8_t bits = 36;
+	uint16_t baud = 1000;
+	int reps = 3, is_fsk = 0;
+	uint16_t gap_us = 10000;
+
+	if (!strcmp(proto, "nexus")) {
+		dec = ISM_DEC_NEXUS; bits = 36; baud = 1000; reps = 3;
+		uint8_t r[5] = { 0x42, 0x80, 0xE1, 0xF3, 0x20 }; memcpy(raw, r, 5);
+	} else if (!strcmp(proto, "oregon")) {
+		dec = ISM_DEC_OREGON_V21; bits = 72; baud = 1024; reps = 2;
+		uint8_t r[9] = { 0x1D, 0x20, 0x10, 0xA4, 0x05, 0x22, 0x00, 0x50, 0x00 }; memcpy(raw, r, 9);
+	} else if (!strcmp(proto, "acurite606")) {
+		dec = ISM_DEC_ACURITE_606TX; bits = 32; baud = 2500; reps = 2;
+		uint8_t r[4] = { 0xA5, 0x80, 0xE1, 0x00 }; memcpy(raw, r, 4);
+	} else if (!strcmp(proto, "acurite592")) {
+		dec = ISM_DEC_ACURITE_592TXR; bits = 56; baud = 2500; reps = 2;
+		uint8_t r[7] = { 0x01, 0x23, 0x40, 50, 9, 73, 0 }; memcpy(raw, r, 7);
+	} else if (!strcmp(proto, "lacrosse")) {
+		dec = ISM_DEC_LACROSSE_TX141; bits = 40; baud = 2400; reps = 2;
+		uint8_t r[5] = { 0x55, 0x02, 0xD5, 55, 0 }; memcpy(raw, r, 5);
+	} else if (!strcmp(proto, "ev1527")) {
+		dec = ISM_DEC_EV1527; bits = 24; baud = 1500; reps = 3;
+		uint8_t r[3] = { 0xA5, 0x5A, 0x03 }; memcpy(raw, r, 3);
+	} else if (!strcmp(proto, "prologue")) {
+		dec = ISM_DEC_PROLOGUE; bits = 36; baud = 1000; reps = 3;
+		uint8_t r[5] = { 0x95, 0x28, 0x0E, 0x13, 0x20 }; memcpy(raw, r, 5);
+	} else if (!strcmp(proto, "fsk4800")) {
+		dec = ISM_DEC_FSK_NB; bits = 32; baud = 4800; reps = 2; is_fsk = 1; gap_us = 12000;
+		uint8_t r[4] = { 0x42, 0x80, 0xE1, 50 }; memcpy(raw, r, 4);
+	}
+
+	ism_sym_t syms[ISM_MAX_SYMS];
+	int n_syms = ism433_encode_frame(dec, raw, bits, baud, syms, ISM_MAX_SYMS);
+	if (n_syms <= 0) return;
+
+	int16_t blk[80]; int nblk = 0;
+	uint32_t rng = 0x12345678u;
+	int16_t lo = is_fsk ? -4000 : 0, hi = 4000;
+
+	// Leading quiet (2 ms)
+	for (int i = 0; i < 16; i++) {
+		blk[nblk++] = lo;
+		if (nblk == 80) { ism433_rx_samples(blk, nblk); nblk = 0; radio_tick(10); ui_tick(10); }
+	}
+	int32_t rem_us = 0;
+	for (int rep = 0; rep < reps; rep++) {
+		for (int s = 0; s < n_syms; s++) {
+			int32_t dur = (int32_t)syms[s].duration_us + rem_us;
+			int16_t val = syms[s].level ? hi : lo;
+			while (dur >= 125) {
+				rng = rng * 1664525u + 1013904223u;
+				int16_t n_v = (int16_t)(((int32_t)(rng >> 24) - 128) / 2);
+				blk[nblk++] = (int16_t)(val + n_v);
+				if (nblk == 80) { ism433_rx_samples(blk, nblk); nblk = 0; radio_tick(10); ui_tick(10); }
+				dur -= 125;
+			}
+			rem_us = dur;
+		}
+		if (rep + 1 < reps && is_fsk) {
+			for (int i = 0; i < (int)(gap_us / 125u); i++) {
+				blk[nblk++] = lo;
+				if (nblk == 80) { ism433_rx_samples(blk, nblk); nblk = 0; radio_tick(10); ui_tick(10); }
+			}
+		}
+	}
+	// Trailing 20 ms quiet gap to trigger frame delimiter (> 15 ms)
+	for (int i = 0; i < 160; i++) {
+		blk[nblk++] = lo;
+		if (nblk == 80) { ism433_rx_samples(blk, nblk); nblk = 0; radio_tick(10); ui_tick(10); }
+	}
+	if (nblk) ism433_rx_samples(blk, nblk);
+	for (int ms = 0; ms < 200; ms += 10) { radio_tick(10); ui_tick(10); }
+	ui_redraw();
 }

@@ -93,3 +93,13 @@ void rf_nb_rx(uint32_t hz, int is_fsk, int wide_25k);
 void rf_nb_stop(void);
 int  rf_nb_rssi_dbm(void);
 uint16_t rf_nb_rssi_raw(void);
+
+// Narrowband 433.92 MHz ISM OOK/ASK/2-FSK RX/TX on FD6818
+void rf_ism_rx(uint32_t hz, int is_fsk, int wide_25k);
+void rf_ism_stop(void);
+int  rf_ism_tx_begin(uint32_t hz, int is_fsk, int power, uint16_t dev_hz);
+void rf_ism_tx_ook(int mark);
+void rf_ism_tx_fsk(int high);
+void rf_ism_tx_end(void);
+int  rf_ism_rssi_dbm(void);
+uint16_t rf_ism_rssi_raw(void);
