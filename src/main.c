@@ -18,6 +18,7 @@
 #include "ui.h"
 #include "track.h"
 #include "boot.h"
+#include "ism/ism433.h"
 
 extern uint32_t __data_start, __data_end, __data_load, __bss_start, __bss_end, __noinit_end;
 int main(void);
@@ -132,7 +133,7 @@ int main(void)
 		batt_ms += dt;
 		if (batt_ms >= 5000) { batt_ms = 0; read_battery(); stack_watch(); }
 		off_scans = pin_get(PIN_PWR_SENSE) ? off_scans + 1 : 0;
-		if (off_scans > 30) { if (rf_transmitting()) radio_ptt(0); track_flush(); settings_flush(); power_off(); }	// knob off 0.3 s
+		if (off_scans > 30) { if (rf_transmitting()) { ism433_tx_abort(); radio_ptt(0); } track_flush(); settings_flush(); power_off(); }	// knob off 0.3 s
 		settings_tick(dt);
 		int k = keys_scan();
 		ui_key_raw(k);
@@ -156,7 +157,8 @@ int main(void)
 			extern int ui_led_mode(void); extern int ui_led_flags(void);
 			static int g_on, r_on;
 			int f = ui_led_flags(), g, r;
-			led_in_t in = { (uint8_t)ui_led_mode(), rv.tx, rv.rx, rv.blocked, (uint8_t)(f & 1), (uint8_t)((f >> 1) & 1), (uint8_t)radio_scanning(),
+			uint8_t tx_led = (uint8_t)(rv.tx || rf_transmitting());
+			led_in_t in = { (uint8_t)ui_led_mode(), tx_led, rv.rx, rv.blocked, (uint8_t)(f & 1), (uint8_t)((f >> 1) & 1), (uint8_t)radio_scanning(),
 				(uint8_t)(rv.battery_mv && rv.battery < 15), (uint8_t)lit };
 			led_step(&in, dt, &g, &r);
 			if (r != r_on) { r_on = r; pin_out(PIN_LED_RED, r); }

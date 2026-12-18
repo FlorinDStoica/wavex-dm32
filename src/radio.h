@@ -198,6 +198,7 @@ int radio_digital(void);			// the channel's digital mode: 0 FM, 1 DMR, 2 NXDN, 3
 int radio_dgid_sent(int *from);	// the YSF DG-ID sent now; from 0 as heard, 1 Reflectors, 2 the channel's, 3 typed on this channel
 void radio_dgid_typed(int d);		// a DG-ID typed in Reflectors (-1: as heard); it beats the channel's until another channel
 int radio_dgid_cmd(void);		// the DG-ID of a WIRES-X command (00 on a channel with its own: YSFGateway)
+void radio_ism433(int on, uint32_t hz, int is_fsk);
 int radio_dstar_via(char rpt1[9], char rpt2[9]);	// D-STAR through a gateway: its RPT1 / RPT2 (0: direct)
 int radio_gw_send(const char *s, uint32_t n);
 void radio_ssdv(int baud);		// the SSDV app: FSK images from the flat audio at 4800 / 2400 Bd, 0 off (EA7JRS)	// a gateway command: PTT with s (D-STAR UR, M17 destination) or n (TG / ID)

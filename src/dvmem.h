@@ -7,6 +7,11 @@
 #pragma once
 #include <stdint.h>
 #define DVMEM_N 11648
-enum { DV_NONE, DV_M17, DV_DSTAR, DV_P25 };
+enum { DV_NONE, DV_M17, DV_DSTAR, DV_P25, DV_ISM433 };
+#ifdef _MSC_VER
+__declspec(selectany) uint8_t dvmem[DVMEM_N];
+__declspec(selectany) uint8_t dvmem_owner;
+#else
 __attribute__((weak, aligned(8))) uint8_t dvmem[DVMEM_N];
 __attribute__((weak)) uint8_t dvmem_owner;
+#endif
