@@ -56,6 +56,7 @@
 #include "chmode.h"		// 1.7: dPMR's IDs as a dPMR radio shows them
 #include "dstar.h"
 #include "cal.h"
+#include "ism/ism433.h"
 
 #include "version.h"
 #define VERSION WAVEX_VERSION
@@ -65,7 +66,7 @@ radio_view_t rv;
 enum { S_HOME, S_APPS, S_SETTINGS, S_ABOUT, S_APP, S_PIN, S_PC };	// S_PC (1.3.1): the PC at work over the cable
 enum { A_P25, A_SCOPE, A_SCAN, A_CONTACTS, A_ZONES, A_CHANNELS, A_RECENT, A_APRS, A_SAT, A_WEATHER, A_REPEAT,
        A_FM, A_PAGER, A_DUAL, A_CLOCK, A_TOOLS, A_TEXT, A_GPS, A_KEYTEST, A_RADIOCHK, A_SIGNALS, A_HUNT, A_GAME, A_RSSI, A_TONE, A_MORSE, A_CALL, A_REF, A_LIGHT, A_CB, A_CLONE, A_SMETER, A_WAYPT, A_DTMF, A_WIRESX, A_NET,
-       A_CHEDIT, A_FIND, A_VOR, A_FCOUNT, A_TRACKAPP, A_WXALERT, A_NUMENT, A_SSTV, A_DMRCHK, A_GW, A_SSDV, A_MSGS, A_INBOX, A_DV, A_CHATS, A_IMAGES, A_NONE };	// A_GW: Reflectors (gw.inc, EA7JRS); A_SSDV: SSDV images (ssdv.inc, EA7JRS)
+       A_CHEDIT, A_FIND, A_VOR, A_FCOUNT, A_TRACKAPP, A_WXALERT, A_NUMENT, A_SSTV, A_DMRCHK, A_GW, A_SSDV, A_MSGS, A_INBOX, A_DV, A_CHATS, A_IMAGES, A_ISM433, A_NONE };	// A_GW: Reflectors (gw.inc, EA7JRS); A_SSDV: SSDV images (ssdv.inc, EA7JRS)
 static int set_grp = -1, set_grp_i;
 #define QGRP 11		// Quick settings (remko janse, PR #153; a key action, SK2 held on a new radio): the channel's own rows first
 #define QGRP2 12	// its "More settings": GPS, cable, power ... (the same for every mode)
@@ -135,6 +136,15 @@ static int side_b_now(void);
 static color_t mode_color(int m) { static const color_t c[] = { C_GREEN, C_BLUE, C_PURPLE, C_ORANGE, C_ORANGE, C_TEAL, C_PINK, C_RED, C_CYAN, C_YELLOW }; return c[m >= 0 && m < 10 ? m : 0]; }
 
 static uint8_t lt_day, lt_month, lt_year, lt_dst, time_known;
+static uint32_t ui_sec_acc;	// ms within the current minute (when GPS TOD is absent)
+static void ui_stamp_hms(uint8_t *h, uint8_t *m, uint8_t *s, uint8_t *valid)
+{
+	if (!time_known) { *valid = 0; return; }
+	*h = rv.hour;
+	*m = rv.minute;
+	*s = gps.tod_ok ? gps.second : (uint8_t)((ui_sec_acc / 1000u) % 60u);
+	*valid = 1;
+}
 static char last_name[17];
 static uint32_t last_hz;
 static uint8_t last_scan, last_dual, last_tx, last_mode;
@@ -1288,6 +1298,7 @@ static const app_t apps[] = {
 	{ "SIGNALS", IC_PAGER, C_ORANGE, A_SIGNALS }, { "HUNT", IC_SCAN, C_RED, A_HUNT }, { "GAMES", IC_GAME, C_GREEN, A_GAME }, { "TOOLS", IC_TOOLS, C_GRAY, A_TOOLS }, { "GPS", IC_GPS, C_BLUE, A_GPS }, { "CB", IC_RADIO, C_ORANGE, A_CB },
 	{ "IMAGES", IC_IMAGE, C_TEAL, A_IMAGES },	// last, so the website's hide mask keeps its bits (EA7JRS, PR #123: SSTV and SSDV)
 	{ "MESSAGES", IC_MAIL, C_GREEN, A_MSGS },	// EA7JRS: the inbox, APRS messages, the Pager, Text (after SSTV: the bits before keep theirs)
+	{ "ISM433", IC_ISM433, C_ORANGE, A_ISM433 },
 };
 static const app_t dock[] = {
 	{ "CALL", IC_PHONE, C_GREEN, A_CALL }, { "TEXT", IC_CHAT, C_PURPLE, A_TEXT }, { "RADIO", IC_RADIO, C_BLUE, A_NONE },
@@ -1376,6 +1387,7 @@ static void apps_draw(void)
 }
 
 static void open_app(int id);
+static void leave_active_app(void);
 static void settings_draw(void);
 static void call_open(void);
 
@@ -1402,10 +1414,10 @@ void ui_demo_open(int i)
 		if (i - 100 < (int)sizeof t) open_app(t[i - 100]);
 		return;
 	}
-	if (i < 0 || i == NAPPS + 2) { screen = S_HOME; home_draw(); return; }
+	if (i < 0 || i == NAPPS + 2) { leave_active_app(); screen = S_HOME; home_draw(); return; }
 	if (i >= NAPPS + 4) return;
 	app_i = i;
-	if (i == NAPPS + 3) { screen = S_SETTINGS; set_grp = set_par = -1; set_i = set_top = 0; settings_draw(); }
+	if (i == NAPPS + 3) { leave_active_app(); screen = S_SETTINGS; set_grp = set_par = -1; set_i = set_top = 0; settings_draw(); }
 	else open_app(i < NAPPS ? apps[i].id : dock[i - NAPPS].id);
 }
 static void apps_key(int k)
@@ -2794,6 +2806,7 @@ static void fm_rds_tick(uint32_t ms)
 // play. On: stop and go back to the home screen.
 static uint8_t fm_from_key;		// the FM screen was opened by the button: Back goes home, not to the apps
 static void open_app(int id);
+static void leave_active_app(void);
 static void fm_button(void)
 {
 	if (!fm_on) {
@@ -2804,6 +2817,7 @@ static void fm_button(void)
 	} else {
 		fm_toggle();
 		fm_from_key = 0;
+		leave_active_app();
 		screen = S_HOME; home_draw();
 	}
 }
@@ -3453,6 +3467,7 @@ static uint8_t chat_from_ct; static void chats_with(uint32_t peer, int group);	/
 #include "chats.inc"		// DMR chats, by person or talk group (PR #162, David Arroyo)
 #include "ssdv.h"
 #include "ssdv.inc"		// APRS+: SSDV pictures in FSK (Copyright (C) 2026 Manuel - EA7JRS)
+#include "ism/ism433_ui.inc"
 
 // ---- SSTV. The picture (sstv.c) is drawn line by line as it comes, 220 x 176 below the title; it isn't kept
 // in RAM (there is no room), so it stays only while this app is open. Its frequency is kept in saved.x[60..63]
@@ -3574,6 +3589,7 @@ static void app_draw(void)
 	case A_WIRESX: wiresx_draw(1); return;
 	case A_GW: gw_open(); return;
 	case A_SSDV: ssdv_open(); return;
+	case A_ISM433: ism_ui_open(); return;
 	case A_MSGS: msgs_draw(); return;	// EA7JRS
 	case A_INBOX: inbox_draw(1); return;
 	case A_CHATS: chats_draw(); return;
@@ -3614,11 +3630,25 @@ static void app_draw(void)
 	}
 }
 
+static void leave_active_app(void)
+{
+	if (screen != S_APP) return;
+	if (app_id == A_GW) gw_leave();
+	if (app_id == A_SSDV) ssdv_leave();
+	if (app_id == A_ISM433) ism_ui_leave();
+	if (app_id == A_SSTV) { radio_decoders(0); radio_force_fm(0); sstv_restore(); }
+	if (app_id == A_HUNT) rf_atten(0);
+	if (app_id == A_SCOPE || app_id == A_HUNT) scope_stop();
+	if (app_id == A_TEXT) radio_text_listen(0);
+}
+
 static void open_app(int id)
 {
 	fm_from_key = 0; fm_list = 0; msg_from = 0;	// (EA7JRS: MESSAGES sets it again after)
+	if (fm_on && id == A_ISM433) fm_toggle();
 	if (screen == S_APP && app_id == A_GW && id != A_GW) gw_leave();
 	if (screen == S_APP && app_id == A_SSDV && id != A_SSDV) ssdv_leave();
+	if (screen == S_APP && app_id == A_ISM433 && id != A_ISM433) ism_ui_leave();
 	if (screen == S_APP && app_id == A_SSTV && id != A_SSTV) { radio_decoders(0); radio_force_fm(0); sstv_restore(); }	// (EA7JRS)
 	screen = S_APP;
 	app_id = id;
@@ -3653,6 +3683,7 @@ static void open_app(int id)
 static void scope_off_for_tx(void) { if (screen == S_APP && (app_id == A_SCOPE || (app_id == A_HUNT && !hunt_mode))) { scope_stop(); screen = S_HOME; home_draw(); } }
 
 static void open_app(int id);
+static void leave_active_app(void);
 static int light_home;		// the flashlight came from home (SK2): back there
 static void home_live(void);
 static void sk2_action(void)		// Settings > SK2 key
@@ -3660,7 +3691,7 @@ static void sk2_action(void)		// Settings > SK2 key
 	switch (settings[SET_SK2].v) {
 	case 1: light_home = screen == S_HOME; open_app(A_LIGHT); return;
 	case 2: radio_monitor(!radio_monitoring()); toast(radio_monitoring() ? "Monitor on" : "Monitor off"); if (screen == S_HOME) home_pills(); return;
-	case 3: if (screen != S_HOME) { screen = S_HOME; home_draw(); } radio_scan(!radio_scanning()); home_live(); return;
+	case 3: if (screen != S_HOME) { leave_active_app(); screen = S_HOME; home_draw(); } radio_scan(!radio_scanning()); home_live(); return;
 	case 4: open_app(A_CALL); return;
 	case 5: open_app(A_SMETER); return;
 	case 6: toast(radio_roam_now() ? "Looking for a repeater" : "Roaming: on a DMR repeater channel"); return;	// EA7JRS (#66)
@@ -3674,6 +3705,7 @@ static void app_leave(void)
 	if (app_id == A_APRS) aprs_restore();	// 1.1.3
 	if (app_id == A_PAGER) pager_restore();	// 1.2
 	if (app_id == A_SSDV) ssdv_leave();	// APRS+ (EA7JRS)
+	if (app_id == A_ISM433) ism_ui_leave();
 	if (app_id == A_HUNT) rf_atten(0);		// 1.5: the attenuator is Hunt's alone (before scope_stop retunes)
 	if (app_id == A_SCOPE || app_id == A_HUNT) scope_stop();
 	if (app_id == A_TEXT) radio_text_listen(0);
@@ -3750,6 +3782,7 @@ static void app_key(int k)
 		if (app_id == A_INBOX || app_id == A_CHATS || (msg_from && (app_id == A_APRS || app_id == A_PAGER || app_id == A_TEXT))) { msgs_back(app_id); return; }	// EA7JRS: back to MESSAGES
 		if (app_id == A_GW) { if (!gw_back()) dvapps_back(A_GW); return; }
 		if (app_id == A_SSDV || app_id == A_SSTV) { images_back(app_id); return; }	// EA7JRS (PR #123): back to IMAGES
+		if (app_id == A_ISM433) { if (!ism_ui_back()) app_leave(); return; }
 		if (app_id == A_NET) { open_app(A_TOOLS); return; }
 		if (app_id == A_CHANNELS && zone_count() > 1) { open_app(A_ZONES); return; }
 		app_leave(); return;
@@ -3854,6 +3887,7 @@ static void app_key(int k)
 	case A_WIRESX: wiresx_key(k); return;
 	case A_GW: gw_key(k); return;
 	case A_SSDV: ssdv_key(k); return;
+	case A_ISM433: ism_ui_key(k); return;
 	case A_NET: net_key(k); return;
 	case A_FIND: find_key(k); return;
 	case A_TRACKAPP: trackapp_key(k); return;
@@ -4512,6 +4546,7 @@ void ui_ptt(int down)
 {
 	if (down) radio_wake();
 	if (screen == S_PIN && !pin_new) return;		// locked until the PIN
+	if (screen == S_APP && app_id == A_ISM433) { ism_ui_ptt(down); return; }
 	if (latch_on()) { if (!down) return; down = !rv.tx; }
 	if (down) {
 		if (fm_on) fm_toggle();		// broadcast FM pauses for a transmission
@@ -4953,7 +4988,7 @@ void ui_tick(uint32_t ms)
 	if (settings[SET_THEME].v == 10) { static int was_up = -1; static uint16_t t; if (++t >= 3000 || was_up < 0) { t = 0; int d = sun_up(); if (d != was_up) { was_up = d; gfx_theme(d ? 9 : 10); ui_redraw(); } } }	// APRS+ auto: every 30 s
 	if (settings[SET_THEME].v == 8) { static int was_day = -1; int d = rv.hour >= 7 && rv.hour < 19; if (d != was_day) { was_day = d; gfx_theme(d ? 3 : 0); ui_redraw(); } }	// Auto theme
 	{ static uint32_t up_ms; if (up_ms < 2000 && (up_ms += ms) >= 2000 && settings[SET_SCANBOOT].v && !radio_scanning() && screen == S_HOME) { radio_scan(1); home_live(); } }	// Scan at start
-	static uint32_t sec_acc, redraw_acc;
+	static uint32_t redraw_acc;
 	static uint8_t last_minute = 255, last_fix = 255, last_batt = 255;
 	tx_tap_ms += ms;
 	if (nument_want && screen == S_SETTINGS) { int w = nument_want; nument_want = 0; nument_open(w); }
@@ -4961,6 +4996,7 @@ void ui_tick(uint32_t ms)
 	{ static uint32_t up_ms, ib_seq; up_ms += ms; inbox_clock(rv.hour, rv.minute, up_ms / 60000u); dmr_clock_min = (uint16_t)(rv.hour * 60 + rv.minute);	// EA7JRS: the inbox's clock; a new message shows
 	  if (inbox_seq != ib_seq) { ib_seq = inbox_seq; if (screen == S_APPS) apps_draw(); else if (screen == S_APP && (app_id == A_INBOX || app_id == A_MSGS) && inbox_seq != inbox_drawn_seq) app_draw(); } }	// (not again for what it showed when opened)
 	keys11_tick(ms); star_tick(ms); gw_tick(ms); contacts_tick(ms); ssdv_tick(); mt_ms += ms; del_ms += ms; tr_clear_ms += ms; if (skip_ms < 999999) skip_ms += ms;
+	if (screen == S_APP && app_id == A_ISM433) ism_ui_tick(ms);
 	wx_same_tick(ms); wxalert_tick(ms); sleep11_tick(ms); pass_alarm_tick(ms);
 	dmrchk_track(ms);
 	if (screen == S_APP && app_id == A_DMRCHK && !toast_ms && (dck_acc += ms) >= 250) { dck_acc = 0; dmrchk_draw(0); }
@@ -5081,10 +5117,10 @@ void ui_tick(uint32_t ms)
 			else ui_redraw();
 		}
 	}
-	sec_acc += ms;
+	ui_sec_acc += ms;
 	if (gps.tod_ok) { local_time(); if (!time_known) { time_known = 1; last_minute = 255; } }	// (any time, not only the GPS's)
-	else if (sec_acc >= 60000) { sec_acc -= 60000; if (++rv.minute == 60) { rv.minute = 0; rv.hour = (uint8_t)((rv.hour + 1) % 24); } }
-	if (sec_acc >= 60000) sec_acc = 0;
+	else if (ui_sec_acc >= 60000) { ui_sec_acc -= 60000; if (++rv.minute == 60) { rv.minute = 0; rv.hour = (uint8_t)((rv.hour + 1) % 24); } }
+	if (ui_sec_acc >= 60000) ui_sec_acc = 0;
 	static uint8_t last_hour = 255;
 	if (rv.minute != last_minute || rv.hour != last_hour || rv.battery != last_batt) {	// 1.5: the hour too (a new time zone)
 		last_minute = rv.minute; last_hour = rv.hour; last_batt = rv.battery;

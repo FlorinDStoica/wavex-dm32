@@ -200,10 +200,22 @@ def image():      # SSTV: a picture (frame, sun, mountains)
     d.polygon([(P(5.5), P(21.5)), (P(12), P(13)), (P(16.5), P(18.5)), (P(19), P(16)), (P(24.5), P(21.5))], fill=255)
     return im
 
+def ism433():     # ISM433: antenna tower with symmetric RF waves
+    im, d = new()
+    d.line((P(15), P(11), P(15), P(26)), fill=255, width=W(2.4))
+    d.line((P(10), P(26), P(20), P(26)), fill=255, width=W(2.2))
+    d.ellipse((P(12.5), P(7.5), P(17.5), P(12.5)), fill=255)
+    d.arc((P(8), P(4), P(22), P(18)), 135, 225, fill=255, width=W(2))
+    d.arc((P(8), P(4), P(22), P(18)), 315, 45, fill=255, width=W(2))
+    d.arc((P(4), P(1), P(26), P(21)), 135, 225, fill=255, width=W(2))
+    d.arc((P(4), P(1), P(26), P(21)), 315, 45, fill=255, width=W(2))
+    return im
+
 ICONS = [("radio", radio), ("scope", scope), ("scan", scan), ("chat", chat), ("contacts", contacts),
          ("recent", recent), ("zones", zones), ("channels", channels), ("gps", gps), ("aprs", aprs), ("sat", sat),
          ("fm", fm), ("weather", weather), ("repeat", repeat), ("tools", tools), ("settings", settings),
-         ("pager", pager), ("p25", p25), ("dual", dual), ("game", game), ("phone", phone), ("image", image), ("mail", mail)]
+         ("pager", pager), ("p25", p25), ("dual", dual), ("game", game), ("phone", phone), ("image", image), ("mail", mail),
+         ("ism433", ism433)]
 
 def pack(im, s):
     b = bytearray()
