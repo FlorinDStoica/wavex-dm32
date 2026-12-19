@@ -60,9 +60,11 @@ int ism_bitbuf_find_repeated_row(const ism_bitbuf_t *bb, int min_repeats, int mi
 int ism_slice_ppm(const ism_pulse_data_t *p, uint16_t short_us, uint16_t long_us, uint16_t reset_us, uint16_t gap_limit_us, ism_bitbuf_t *out)
 {
 	ism_bitbuf_clear(out);
+	uint16_t np = p->num_pulses;
+	if (np > ISM_MAX_PULSES) np = ISM_MAX_PULSES;
 	uint16_t thr = (uint16_t)(((uint32_t)short_us + long_us) / 2u);
 	uint16_t min_gap = (uint16_t)(short_us / 2u);
-	for (uint16_t i = 0; i < p->num_pulses; i++) {
+	for (uint16_t i = 0; i < np; i++) {
 		uint16_t g = p->gap[i];
 		if (g < min_gap) {
 			ism_bitbuf_add_row(out);
@@ -85,10 +87,12 @@ int ism_slice_ppm(const ism_pulse_data_t *p, uint16_t short_us, uint16_t long_us
 int ism_slice_pwm(const ism_pulse_data_t *p, uint16_t short_us, uint16_t long_us, uint16_t sync_us, uint16_t reset_us, uint16_t gap_limit_us, ism_bitbuf_t *out)
 {
 	ism_bitbuf_clear(out);
+	uint16_t np = p->num_pulses;
+	if (np > ISM_MAX_PULSES) np = ISM_MAX_PULSES;
 	uint16_t thr = (uint16_t)(((uint32_t)short_us + long_us) / 2u);
 	uint16_t sync_lo = (uint16_t)((uint32_t)sync_us * 3u / 4u);
 	uint16_t sync_hi = (uint16_t)((uint32_t)sync_us * 5u / 4u);
-	for (uint16_t i = 0; i < p->num_pulses; i++) {
+	for (uint16_t i = 0; i < np; i++) {
 		uint16_t w = p->pulse[i];
 		uint16_t g = p->gap[i];
 		if (sync_us && w >= sync_lo && w <= sync_hi) {
@@ -107,12 +111,15 @@ int ism_slice_pwm(const ism_pulse_data_t *p, uint16_t short_us, uint16_t long_us
 int ism_slice_mc_zerobit(const ism_pulse_data_t *p, uint16_t short_us, uint16_t reset_us, ism_bitbuf_t *out)
 {
 	ism_bitbuf_clear(out);
+	if (!short_us || short_us > 20000u) return 0;
+	uint16_t np = p->num_pulses;
+	if (np > ISM_MAX_PULSES) np = ISM_MAX_PULSES;
 	uint16_t tol = (uint16_t)((uint32_t)short_us * 42u / 100u);
 	uint16_t s_lo = (uint16_t)(short_us - tol), s_hi = (uint16_t)(short_us + tol);
 	uint16_t l_lo = (uint16_t)(2u * short_us - tol), l_hi = (uint16_t)(2u * short_us + tol);
 	uint32_t time_since_last = 0;
 
-	for (uint16_t i = 0; i < p->num_pulses; i++) {
+	for (uint16_t i = 0; i < np; i++) {
 		uint16_t w = p->pulse[i];
 		uint16_t g = p->gap[i];
 
@@ -164,7 +171,9 @@ int ism_slice_pcm(const ism_pulse_data_t *p, uint16_t bit_us, uint16_t reset_us,
 {
 	ism_bitbuf_clear(out);
 	if (!bit_us) return 0;
-	for (uint16_t i = 0; i < p->num_pulses; i++) {
+	uint16_t np = p->num_pulses;
+	if (np > ISM_MAX_PULSES) np = ISM_MAX_PULSES;
+	for (uint16_t i = 0; i < np; i++) {
 		uint32_t m_bits = ((uint32_t)p->pulse[i] + bit_us / 2u) / bit_us;
 		if (m_bits == 0) m_bits = 1;
 		if (m_bits > 64) m_bits = 64;

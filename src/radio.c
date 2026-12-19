@@ -805,7 +805,7 @@ static uint8_t ism_on, ism_fsk;
 static uint32_t ism_hz;
 static int t3_on, nxt_on, roam_on, hot_on;
 static void tune(void);		// a software-demodulated mode is on (2 NXDN)
-static void tap_stop(void) { trunk_on = 0; trunk_voice = 0; nxt_on = 0; if (tap_mode) { c7_tap(0); rf_dmr(0, 0); voice_stop(); tap_mode = 0; dsp_load = 0; } }
+static void tap_stop(void) { trunk_on = 0; trunk_voice = 0; nxt_on = 0; if (tap_mode) { c7_tap(0); c7_audio_flush(); rf_dmr(0, 0); voice_stop(); tap_mode = 0; dsp_load = 0; } }
 // P25 trunking (receive): the control channel is the VFO frequency when trunking starts; a grant that passes the
 // filter takes the receiver to its voice channel, and the end of the call (or 1.5 s of nothing) brings it back
 static uint32_t t3_tscc;
@@ -1067,9 +1067,17 @@ static void tune(void)
 		tap_stop();
 		if (dmr_active()) dmr_stop();
 		rf_ism_rx(hz, ism_fsk, 1);
+#if defined(__csky__)
+		if (!ism433_uses_t3_fast_cap()) {
+			c7_tap(1);
+			voice_init();
+			tap_mode = 13;
+		}
+#else
 		c7_tap(1);
 		voice_init();
 		tap_mode = 13;
+#endif
 		rf.hz = hz;
 		view();
 		return;
@@ -1726,6 +1734,11 @@ void radio_tone_find(int on)		// listen for the tone (no voice meanwhile)
 void radio_ssdv(int baud) { if (baud != ssdv_baud) { ssdv_baud = baud; if (baud) rf_decode(0); tune(); } }	// 0 off; 4800 / 2400 (EA7JRS)
 void radio_sonde(int on, uint32_t hz, int wide_25k)
 {
+	if (on && ism_on) {
+		ism_on = 0;
+		rf_ism_stop();
+		tap_stop();
+	}
 	sonde_on = (uint8_t)(on != 0);
 	sonde_hz = hz;
 	sonde_wide = (uint8_t)(wide_25k != 0);
@@ -1734,6 +1747,11 @@ void radio_sonde(int on, uint32_t hz, int wide_25k)
 }
 void radio_ism433(int on, uint32_t hz, int is_fsk)
 {
+	if (on && sonde_on) {
+		sonde_on = 0;
+		rf_nb_stop();
+		tap_stop();
+	}
 	ism_on = (uint8_t)(on != 0);
 	ism_hz = hz;
 	ism_fsk = (uint8_t)(is_fsk != 0);

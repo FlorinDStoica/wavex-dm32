@@ -185,6 +185,7 @@ int sonde_decode_imet4_pkt(const uint8_t *pkt, int len, int16_t rssi_dbm, sonde_
 
 int sonde_imet4_decode_ws(sonde_ws_t *ws, int16_t rssi_dbm, sonde_data_t *out)
 {
+	if (!ws || ws->ready_len > SONDE_MAX_FRM) return 0;
 	return imet4_decode_internal(ws->ready_frame, (int)ws->ready_len, ws, rssi_dbm, out);
 }
 

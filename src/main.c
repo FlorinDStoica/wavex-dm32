@@ -18,7 +18,6 @@
 #include "ui.h"
 #include "track.h"
 #include "boot.h"
-#include "ism/ism433.h"
 
 extern uint32_t __data_start, __data_end, __data_load, __bss_start, __bss_end, __noinit_end;
 int main(void);
@@ -141,7 +140,7 @@ int main(void)
 		batt_ms += dt;
 		if (batt_ms >= 5000) { batt_ms = 0; read_battery(); stack_watch(); }
 		off_scans = pin_get(PIN_PWR_SENSE) ? off_scans + 1 : 0;
-		if (off_scans > 30) { if (rf_transmitting()) { ism433_tx_abort(); radio_ptt(0); } track_flush(); settings_flush(); power_off(); }	// knob off 0.3 s
+		if (off_scans > 30) { if (rf_transmitting()) { radio_ptt(0); } track_flush(); settings_flush(); power_off(); }	// knob off 0.3 s
 		settings_tick(dt);
 		int k = keys_scan();
 		ui_key_raw(k);

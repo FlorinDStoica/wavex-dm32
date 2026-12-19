@@ -114,6 +114,7 @@ static uint32_t clamp_freq(uint32_t hz)
 void sonde_enter(sonde_type_t type, uint32_t hz)
 {
 	if (type >= SONDE_COUNT) type = SONDE_RS41;
+	rssi_ms = 0;
 	dvmem_owner = DV_SONDE;
 	sonde_st.active = 1;
 	sonde_st.type = type;
@@ -126,6 +127,7 @@ void sonde_enter(sonde_type_t type, uint32_t hz)
 
 void sonde_leave(void)
 {
+	rssi_ms = 0;
 	if (!sonde_st.active) return;
 	sonde_st.active = 0;
 	radio_sonde(0, 0, 0);
@@ -169,7 +171,7 @@ void sonde_step_freq(int dir)
 
 void sonde_rx_samples(const int16_t *pcm, int n)
 {
-	if (!sonde_st.active || dvmem_owner != DV_SONDE) return;
+	if (!pcm || n <= 0 || !sonde_st.active || dvmem_owner != DV_SONDE) return;
 	sonde_ws_t *ws = sonde_ws();
 
 	if (sonde_st.type == SONDE_IMET4) {
@@ -252,21 +254,22 @@ void sonde_tick(uint32_t ms)
 		sonde_data_t res;
 		int ok = 0;
 		switch (t) {
-		case SONDE_RS41:   ok = sonde_decode_rs41_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
-		case SONDE_RS92:   ok = sonde_decode_rs92_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
-		case SONDE_DFM:    ok = sonde_dfm_decode_ws(ws, sonde_st.rssi_dbm, &res); break;
-		case SONDE_M10:    ok = sonde_decode_m10_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
-		case SONDE_M20:    ok = sonde_decode_m20_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
-		case SONDE_IMET4:  ok = sonde_imet4_decode_ws(ws, sonde_st.rssi_dbm, &res); break;
-		case SONDE_IMET54: ok = sonde_decode_imet54_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
-		case SONDE_LMS6:   ok = sonde_decode_lms6_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
-		case SONDE_MRZ:    ok = sonde_decode_mrz_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
-		case SONDE_WXR301: ok = sonde_decode_wxr301_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
-		case SONDE_MTS01:  ok = sonde_decode_mts01_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
-		case SONDE_CF06:   ok = sonde_decode_cf06_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
-		case SONDE_SRSC50: ok = sonde_decode_srsc50_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
+		case SONDE_RS41:   if (ws->ready_len >= 320u) ok = sonde_decode_rs41_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
+		case SONDE_RS92:   if (ws->ready_len >= 240u) ok = sonde_decode_rs92_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
+		case SONDE_DFM:    if (ws->ready_len >= 33u)  ok = sonde_dfm_decode_ws(ws, sonde_st.rssi_dbm, &res); break;
+		case SONDE_M10:    if (ws->ready_len >= 101u) ok = sonde_decode_m10_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
+		case SONDE_M20:    if (ws->ready_len >= 70u)  ok = sonde_decode_m20_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
+		case SONDE_IMET4:  if (ws->ready_len >= 6u && ws->ready_len <= SONDE_MAX_FRM) ok = sonde_imet4_decode_ws(ws, sonde_st.rssi_dbm, &res); break;
+		case SONDE_IMET54: if (ws->ready_len >= 64u)  ok = sonde_decode_imet54_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
+		case SONDE_LMS6:   if (ws->ready_len >= 255u) ok = sonde_decode_lms6_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
+		case SONDE_MRZ:    if (ws->ready_len >= 47u)  ok = sonde_decode_mrz_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
+		case SONDE_WXR301: if (ws->ready_len >= 48u)  ok = sonde_decode_wxr301_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
+		case SONDE_MTS01:  if (ws->ready_len >= 42u)  ok = sonde_decode_mts01_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
+		case SONDE_CF06:   if (ws->ready_len >= 48u)  ok = sonde_decode_cf06_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
+		case SONDE_SRSC50: if (ws->ready_len >= 44u)  ok = sonde_decode_srsc50_frame(ws->ready_frame, sonde_st.rssi_dbm, &res); break;
 		default: break;
 		}
+		WX_SYNC();
 		ws->ready_type = 0;
 		if (ok) {
 			if (sonde_st.frames_ok > 0 && sonde_st.cur.type == res.type) {

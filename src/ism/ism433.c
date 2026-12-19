@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// WaveX DM-32: narrowband 433.92 MHz narrowband ISM RX capture & Timer 3 TX modulator engine.
+// WaveX DM-32: narrowband 433.92 MHz ISM RX capture engine.
 #include "ism433.h"
 #include "ism433_bits.h"
 #include "../dvmem.h"
@@ -11,53 +11,21 @@
 
 // Fixed narrowband channel profile table (<= 25 kHz IF, 433.92 MHz ISM)
 const ism_chan_t ism_channels[] = {
-	{
-		"OOK ALL", 433920000u, ISM_MOD_OOK, 0, 2000, ISM_DEC_ALL, 1,
-		{ { 0x42, 0x80, 0xE1, 0xF3, 0x20 }, 36, 4, 10000 }
-	},
-	{
-		"Nexus", 433920000u, ISM_MOD_OOK, 0, 1000, ISM_DEC_NEXUS, 1,
-		{ { 0x42, 0x80, 0xE1, 0xF3, 0x20 }, 36, 4, 10000 }
-	},
-	{
-		"Oregon v2.1", 433920000u, ISM_MOD_OOK, 0, 1024, ISM_DEC_OREGON_V21, 1,
-		{ { 0x1D, 0x20, 0x10, 0xA4, 0x05, 0x22, 0x00, 0x50, 0x00 }, 72, 3, 12000 }
-	},
-	{
-		"Acurite 606", 433920000u, ISM_MOD_OOK, 0, 2500, ISM_DEC_ACURITE_606TX, 1,
-		{ { 0xA5, 0x80, 0xE1, 0x00 }, 32, 4, 10000 }
-	},
-	{
-		"Acurite 592", 433920000u, ISM_MOD_OOK, 0, 2500, ISM_DEC_ACURITE_592TXR, 1,
-		{ { 0x41, 0x23, 0x44, 0x32, 0x09, 0x49, 0x00 }, 56, 4, 10000 }
-	},
-	{
-		"LaCrosse", 433920000u, ISM_MOD_OOK, 0, 2400, ISM_DEC_LACROSSE_TX141, 1,
-		{ { 0x55, 0x02, 0xD5, 0x37, 0x00 }, 40, 4, 10000 }
-	},
-	{
-		"EV1527", 433920000u, ISM_MOD_ASK, 0, 1500, ISM_DEC_EV1527, 1,
-		{ { 0xA5, 0x5A, 0x01 }, 24, 5, 11000 }
-	},
-	{
-		"Prologue", 433920000u, ISM_MOD_OOK, 0, 1000, ISM_DEC_PROLOGUE, 1,
-		{ { 0x95, 0x28, 0x0E, 0x13, 0x20 }, 36, 4, 10000 }
-	},
-	{
-		"2-FSK 4k8", 433920000u, ISM_MOD_2FSK, 5000, 4800, ISM_DEC_FSK_NB, 0,
-		{ { 0x42, 0x80, 0xE1, 0x32 }, 32, 3, 12000 }
-	},
-	{
-		"2-FSK 9k6", 433920000u, ISM_MOD_2FSK, 10000, 9600, ISM_DEC_FSK_NB, 0,
-		{ { 0x42, 0x80, 0xE1, 0x32 }, 32, 3, 12000 }
-	},
+	{ "OOK ALL",     433920000u, ISM_MOD_OOK,  0,     2000, ISM_DEC_ALL,            1 },
+	{ "Nexus",       433920000u, ISM_MOD_OOK,  0,     1000, ISM_DEC_NEXUS,          1 },
+	{ "Oregon v2.1", 433920000u, ISM_MOD_OOK,  0,     1024, ISM_DEC_OREGON_V21,     1 },
+	{ "Acurite 606", 433920000u, ISM_MOD_OOK,  0,     2500, ISM_DEC_ACURITE_606TX,  1 },
+	{ "Acurite 592", 433920000u, ISM_MOD_OOK,  0,     2500, ISM_DEC_ACURITE_592TXR, 1 },
+	{ "LaCrosse",    433920000u, ISM_MOD_OOK,  0,     2400, ISM_DEC_LACROSSE_TX141, 1 },
+	{ "EV1527",      433920000u, ISM_MOD_ASK,  0,     1500, ISM_DEC_EV1527,         1 },
+	{ "Prologue",    433920000u, ISM_MOD_OOK,  0,     1000, ISM_DEC_PROLOGUE,       1 },
+	{ "2-FSK 4k8",   433920000u, ISM_MOD_2FSK, 5000,  4800, ISM_DEC_FSK_NB,         0 },
+	{ "2-FSK 9k6",   433920000u, ISM_MOD_2FSK, 10000, 9600, ISM_DEC_FSK_NB,         0 },
 };
 const int ism_chan_count = (int)(sizeof(ism_channels) / sizeof(ism_channels[0]));
 
 ism_cfg_t ism_cfg = {
 	.dec_mask     = 0xFFu,
-	.tx_repeats   = 4,
-	.tx_power     = -1,	// Bench Min (~100 mW) by default for safety
 	.freq_trim_hz = 0,
 	.fast_cap_en  = 1,
 	.ook_thr_mode = 0,
@@ -70,7 +38,6 @@ ism_state_t ism_st;
 typedef struct {
 	ism_pulse_data_t rx_buf[2];
 	ism_bitbuf_t     bb;
-	ism_sym_t        tx_syms[ISM_MAX_SYMS];
 	int16_t          interp_hist[8];
 } ism_ws_t;
 
@@ -80,6 +47,12 @@ static inline ism_ws_t *ws_ptr(void) { return (ism_ws_t *)(void *)dvmem; }
 static inline int ism_use_fast_cap(const ism_chan_t *ch)
 {
 	return (ch->mod_type != ISM_MOD_2FSK) && ch->fast_cap && ism_cfg.fast_cap_en;
+}
+
+int ism433_uses_t3_fast_cap(void)
+{
+	if (ism_st.ch_idx >= ism_chan_count) return 0;
+	return ism_use_fast_cap(&ism_channels[ism_st.ch_idx]);
 }
 
 // 3x windowed-sinc interpolator (Q14, identical to src/sonde/sonde.c and src/ssdv.c)
@@ -97,13 +70,47 @@ static uint8_t  s_lvl;
 static uint32_t s_samp_idx;
 static uint32_t s_edge_samp, s_edge_frac;
 static uint16_t s_cur_mark;
-static uint32_t rssi_ms, tx_elapsed_ms;
+static uint32_t rssi_ms;
 
 // ---- Fast RSSI Envelope Slicer State (portable) ----
-#define ISM_T3_POLL_US     80u	// 12.5 kHz RSSI poll (~18 us SPI read -> ~22% CPU)
+// fd_rd_fast() takes ~27-32 us at 84 MHz with IRQs masked (~30% CPU at 100 us); polling faster (50 us) would starve DMR/C7000/UART ISRs.
+#define ISM_T3_POLL_US     100u	// 10 kHz RSSI poll (one-shot re-armed; zero T2 contention)
+#define ISM_MIN_MARK_US    150u	// reject single-sample <=100 us glitches while keeping 200-208 us short pulses
 #define ISM_RSSI_MIN_SNR   12u	// 6.0 dB minimum peak-to-floor span (0.5 dB/LSB)
-#define ISM_RSSI_PK_DIV    40u	// decay peak by 0.5 dB every 40 ticks (~3.2 ms -> 0.16 dB/ms)
-#define ISM_RSSI_FL_DIV    64u	// raise floor by 0.5 dB every 64 ticks (~5.1 ms)
+#define ISM_RSSI_PK_DIV    32u	// decay peak by 0.5 dB every 32 ticks (~3.2 ms -> 0.16 dB/ms)
+#define ISM_RSSI_FL_DIV    52u	// raise floor by 0.5 dB every 52 ticks (~5.2 ms)
+
+#ifdef ISM_DEBUG_TRACE
+#define ISM_TRACE_N 256
+typedef struct { uint16_t raw; uint16_t dt_us; } ism_trace_pt_t;
+static ism_trace_pt_t ism_trace[ISM_TRACE_N];
+static volatile uint16_t ism_trace_wr;
+static volatile uint8_t  ism_trace_armed;
+
+void ism433_trace_arm(int on)
+{
+	if (on) {
+		ism_trace_wr = 0;
+		WX_SYNC();
+		ism_trace_armed = 1;
+	} else {
+		ism_trace_armed = 0;
+	}
+}
+
+int ism433_trace_copy(uint16_t *raw_out, uint16_t *dt_out, int max_n)
+{
+	if (max_n <= 0) return 0;
+	int n = (int)ism_trace_wr;
+	if (n > ISM_TRACE_N) n = ISM_TRACE_N;
+	if (n > max_n) n = max_n;
+	for (int i = 0; i < n; i++) {
+		if (raw_out) raw_out[i] = ism_trace[i].raw;
+		if (dt_out) dt_out[i] = ism_trace[i].dt_us;
+	}
+	return n;
+}
+#endif
 
 static uint8_t  fc_init, fc_lvl;
 static uint16_t fc_prev_raw, fc_pk_raw, fc_fl_raw, fc_mark_us;
@@ -111,21 +118,31 @@ static uint16_t fc_pk_div, fc_fl_div;
 static uint32_t fc_dur_us, fc_edge_frac_us;
 static volatile uint16_t fc_last_raw, fc_win_peak_raw, fc_pkt_peak_raw, rx_ready_peak_raw;
 
-// ---- Timer 3 Fast-Cap & TX State ----
-static volatile uint8_t  tx_done_flag, t3_rx_on;
-static volatile int      tx_idx, tx_n;
-static volatile uint8_t  tx_rep_cur, tx_rep_tot, tx_is_fsk;
-static volatile uint16_t tx_gap_us;
+// ---- Timer 3 Fast-Cap State ----
+static volatile uint8_t  t3_rx_on;
 
 void ism433_rx_rssi_sample(uint16_t raw, uint32_t dt_us)
 {
-	if (!ism_st.active || ism_st.tx_busy || dvmem_owner != DV_ISM433) return;
+	if (!ism_st.active || dvmem_owner != DV_ISM433) return;
 	raw &= 0x1FFu;
 	if (dt_us == 0) dt_us = ISM_T3_POLL_US;
 	if (dt_us > 65000u) dt_us = 65000u;
 
 	fc_last_raw = raw;
 	if (raw > fc_win_peak_raw) fc_win_peak_raw = raw;
+
+#ifdef ISM_DEBUG_TRACE
+	if (ism_trace_armed) {
+		uint16_t tw = ism_trace_wr;
+		if (tw < ISM_TRACE_N) {
+			ism_trace[tw].raw = raw;
+			ism_trace[tw].dt_us = (uint16_t)dt_us;
+			ism_trace_wr = (uint16_t)(tw + 1u);
+		} else {
+			ism_trace_armed = 0;
+		}
+	}
+#endif
 
 	if (!fc_init) {
 		fc_init = 1;
@@ -160,7 +177,7 @@ void ism433_rx_rssi_sample(uint16_t raw, uint32_t dt_us)
 		uint16_t span = (fc_pk_raw > fc_fl_raw) ? (uint16_t)(fc_pk_raw - fc_fl_raw) : 0u;
 		if (span >= ISM_RSSI_MIN_SNR) {
 			thr = (int32_t)fc_fl_raw + (int32_t)(span / 2u);
-			hyst = (int32_t)(span / 6u);
+			hyst = (int32_t)((span * 43u) >> 8);	// ~span / 6 without slow software division in ISR
 			if (hyst < 3) hyst = 3;
 			if (hyst > 12) hyst = 12;
 		} else {
@@ -174,7 +191,7 @@ void ism433_rx_rssi_sample(uint16_t raw, uint32_t dt_us)
 	if (!fc_lvl && (int32_t)raw >= thr + hyst) { want = 1u; cross_thr = thr + hyst; }
 	else if (fc_lvl && (int32_t)raw <= thr - hyst) { want = 0u; cross_thr = thr - hyst; }
 
-	fc_dur_us += dt_us;
+	if (fc_dur_us < 100000u) fc_dur_us += dt_us;
 	if (fc_lvl == 1u && raw > fc_pkt_peak_raw) fc_pkt_peak_raw = raw;
 
 	ism_ws_t *ws = ws_ptr();
@@ -196,14 +213,14 @@ void ism433_rx_rssi_sample(uint16_t raw, uint32_t dt_us)
 			fc_mark_us = (uint16_t)seg_us;
 		} else {
 			if (cap->num_pulses == 0) fc_pkt_peak_raw = raw;
-			if (fc_mark_us >= 50u && cap->num_pulses < ISM_MAX_PULSES) {
+			if (fc_mark_us >= ISM_MIN_MARK_US && cap->num_pulses < ISM_MAX_PULSES) {
 				uint16_t n = cap->num_pulses;
 				cap->pulse[n] = fc_mark_us;
 				cap->gap[n] = (uint16_t)seg_us;
 				cap->num_pulses = (uint16_t)(n + 1);
 				ism_st.rx_pulses++;
-				fc_mark_us = 0;
 			}
+			fc_mark_us = 0;
 		}
 		fc_lvl = want;
 		fc_dur_us = dt_us;
@@ -211,7 +228,7 @@ void ism433_rx_rssi_sample(uint16_t raw, uint32_t dt_us)
 	} else if (fc_lvl == 0u && fc_dur_us > 15000u) {
 		if (cap->num_pulses >= 12u && !rx_pkt_ready) {
 			uint16_t n = cap->num_pulses;
-			if (fc_mark_us >= 50u && n < ISM_MAX_PULSES) {
+			if (fc_mark_us >= ISM_MIN_MARK_US && n < ISM_MAX_PULSES) {
 				cap->pulse[n] = fc_mark_us;
 				cap->gap[n] = 15000u;
 				cap->num_pulses = (uint16_t)(n + 1);
@@ -256,8 +273,13 @@ static uint32_t fc_last_ticks, fc_tick_rem;
 
 static void t3_rx_isr(void)
 {
+	T3(0x08) = 0;
 	(void)T3(0x0C);
-	if (!ism_st.active || ism_st.tx_busy || rf_transmitting() || dvmem_owner != DV_ISM433) return;
+	if (!ism_st.active || rf_transmitting() || dvmem_owner != DV_ISM433) {
+		t3_rx_on = 0;
+		irq_enable(IRQ_T3, 0);
+		return;
+	}
 	uint16_t raw = rf_ism_rssi_raw();
 	uint32_t now_ticks = board_ticks();
 	uint32_t d_ticks = now_ticks - fc_last_ticks;
@@ -266,16 +288,21 @@ static void t3_rx_isr(void)
 	uint32_t dt_us = fc_tick_rem / 84u;
 	fc_tick_rem %= 84u;
 	ism433_rx_rssi_sample(raw, dt_us);
+	// Re-arm as one-shot: guarantees main loop always gets breathing room between samples
+	T3(0x00) = 84u * ISM_T3_POLL_US;
+	(void)T3(0x0C);
+	T3(0x08) = 0x03;
 }
 
 static void t3_rx_start(void)
 {
-	if (t3_rx_on || ism_st.tx_busy) return;
+	if (t3_rx_on) return;
 	fc_last_ticks = board_ticks();
 	fc_tick_rem = 0;
 	irq_set(IRQ_T3, t3_rx_isr);
 	T3(0x08) = 0;
-	T3(0x00) = 84u * ISM_T3_POLL_US;	// 80 us poll (12.5 kHz)
+	(void)T3(0x0C);
+	T3(0x00) = 84u * ISM_T3_POLL_US;	// 100 us one-shot re-armed poll (10 kHz)
 	T3(0x08) = 0x03;
 	irq_enable(IRQ_T3, 1);
 	t3_rx_on = 1;
@@ -288,58 +315,9 @@ static void t3_stop(void)
 	(void)T3(0x0C);
 	t3_rx_on = 0;
 }
-
-static void t3_tx_isr(void)
-{
-	(void)T3(0x0C);
-	T3(0x08) = 0;
-	ism_ws_t *ws = ws_ptr();
-	int idx = tx_idx + 1;
-	if (idx < tx_n) {
-		tx_idx = idx;
-		uint8_t lvl = ws->tx_syms[idx].level;
-		uint16_t dur = ws->tx_syms[idx].duration_us;
-		if (tx_is_fsk) rf_ism_tx_fsk(lvl);
-		else           rf_ism_tx_ook(lvl);
-		T3(0x00) = (uint32_t)(dur ? dur : 50u) * 84u;
-		T3(0x08) = 0x03;
-		return;
-	}
-	uint8_t rep = (uint8_t)(tx_rep_cur + 1);
-	tx_rep_cur = rep;
-	ism_st.tx_rep_cur = rep;
-	if (rep < tx_rep_tot) {
-		tx_idx = -1;
-		if (!tx_is_fsk) rf_ism_tx_ook(0);
-		T3(0x00) = (uint32_t)(tx_gap_us ? tx_gap_us : 10000u) * 84u;
-		T3(0x08) = 0x03;
-		return;
-	}
-	irq_enable(IRQ_T3, 0);
-	if (!tx_is_fsk) rf_ism_tx_ook(0);
-	WX_SYNC();
-	tx_done_flag = 1;
-}
-
-static void t3_tx_arm(uint8_t lvl0, uint16_t dur0_us)
-{
-	t3_stop();
-	if (tx_is_fsk) rf_ism_tx_fsk(lvl0);
-	else           rf_ism_tx_ook(lvl0);
-	irq_set(IRQ_T3, t3_tx_isr);
-	T3(0x08) = 0;
-	T3(0x00) = (uint32_t)(dur0_us ? dur0_us : 50u) * 84u;
-	T3(0x08) = 0x03;
-	irq_enable(IRQ_T3, 1);
-}
 #else
 static void t3_rx_start(void) { t3_rx_on = 0; }
 static void t3_stop(void) { t3_rx_on = 0; }
-static void t3_tx_arm(uint8_t lvl0, uint16_t dur0_us)
-{
-	(void)lvl0; (void)dur0_us;
-	// On simulator, stay in TX until PTT release aborts via ism433_tx_abort()
-}
 #endif
 
 static void rx_reset_slicer(void)
@@ -368,6 +346,8 @@ static void rx_reset_slicer(void)
 
 static uint32_t chan_tuned_hz(int ch_idx)
 {
+	if (ch_idx < 0) ch_idx = 0;
+	if (ch_idx >= ism_chan_count) ch_idx = ism_chan_count - 1;
 	uint32_t base = ism_st.freq_hz ? ism_st.freq_hz : ism_channels[ch_idx].freq_hz;
 	int32_t f = (int32_t)base + (int32_t)ism_cfg.freq_trim_hz;
 	return (uint32_t)f;
@@ -377,7 +357,6 @@ void ism433_select_channel(int ch_idx)
 {
 	if (ch_idx < 0) ch_idx = 0;
 	if (ch_idx >= ism_chan_count) ch_idx = ism_chan_count - 1;
-	if (ism_st.tx_busy) ism433_tx_abort();
 	t3_stop();
 	ism_st.ch_idx = (uint8_t)ch_idx;
 	if (!ism_st.freq_hz) ism_st.freq_hz = ism_channels[ch_idx].freq_hz;
@@ -393,7 +372,6 @@ void ism433_select_channel(int ch_idx)
 void ism433_set_freq(uint32_t hz)
 {
 	if (hz < 16000000u || hz > rf_rx_max()) return;
-	if (ism_st.tx_busy) ism433_tx_abort();
 	t3_stop();
 	ism_st.freq_hz = hz;
 	ism_st.rx_pulses = 0;
@@ -408,21 +386,22 @@ void ism433_set_freq(uint32_t hz)
 
 void ism433_enter(int ch_idx)
 {
+	t3_stop();
+	rssi_ms = 0;
 	if (ch_idx < 0 || ch_idx >= ism_chan_count) ch_idx = ism_st.ch_idx;
+	if (ch_idx < 0 || ch_idx >= ism_chan_count) ch_idx = 0;
 	dvmem_owner = DV_ISM433;
 	memset(dvmem, 0, sizeof(ism_ws_t));
 	ism_st.active = 1;
-	ism_st.tx_busy = 0;
-	tx_done_flag = 0;
-	tx_elapsed_ms = 0;
 	ism433_select_channel(ch_idx);
 }
 
 void ism433_leave(void)
 {
-	if (!ism_st.active) return;
-	ism433_tx_abort();
 	t3_stop();
+	rssi_ms = 0;
+	rx_pkt_ready = 0;
+	if (!ism_st.active) return;
 	ism_st.active = 0;
 	radio_ism433(0, 0, 0);
 	if (dvmem_owner == DV_ISM433) dvmem_owner = DV_NONE;
@@ -526,7 +505,8 @@ static void pcm_push_sample(int32_t s, int is_fsk, uint32_t dt_num, uint32_t dt_
 
 void ism433_rx_samples(const int16_t *pcm, int n)
 {
-	if (!ism_st.active || ism_st.tx_busy || t3_rx_on || dvmem_owner != DV_ISM433) return;
+	if (!pcm || n <= 0 || !ism_st.active || t3_rx_on || dvmem_owner != DV_ISM433) return;
+	if (ism_st.ch_idx >= ism_chan_count) return;
 	const ism_chan_t *ch = &ism_channels[ism_st.ch_idx];
 	int is_fsk = (ch->mod_type == ISM_MOD_2FSK);
 	ism_ws_t *ws = ws_ptr();
@@ -548,61 +528,6 @@ void ism433_rx_samples(const int16_t *pcm, int n)
 	}
 }
 
-static int start_tx_syms(int n_syms, int is_fsk, uint16_t dev_hz, uint8_t repeats, uint16_t gap_us)
-{
-	if (!ism_st.active || ism_st.tx_busy || n_syms <= 0 || n_syms > ISM_MAX_SYMS) return 0;
-	if (dvmem_owner != DV_ISM433) return 0;
-	const ism_chan_t *ch = &ism_channels[ism_st.ch_idx];
-	t3_stop();
-
-	if (!rf_ism_tx_begin(chan_tuned_hz(ism_st.ch_idx), is_fsk, ism_cfg.tx_power, dev_hz)) {
-		if (ism_use_fast_cap(ch)) t3_rx_start();
-		return 0;
-	}
-
-	ism_ws_t *ws = ws_ptr();
-	tx_idx = 0;
-	tx_n = n_syms;
-	tx_rep_cur = 0;
-	tx_rep_tot = repeats ? repeats : 1;
-	tx_gap_us = gap_us;
-	tx_is_fsk = (uint8_t)is_fsk;
-	tx_done_flag = 0;
-	tx_elapsed_ms = 0;
-	ism_st.tx_busy = 1;
-	ism_st.tx_rep_cur = 0;
-	ism_st.tx_rep_tot = tx_rep_tot;
-	t3_tx_arm(ws->tx_syms[0].level, ws->tx_syms[0].duration_us);
-	return 1;
-}
-
-int ism433_tx_template(void)
-{
-	if (!ism_st.active || ism_st.tx_busy || dvmem_owner != DV_ISM433) return 0;
-	const ism_chan_t *ch = &ism_channels[ism_st.ch_idx];
-	ism_ws_t *ws = ws_ptr();
-	int is_fsk = (ch->mod_type == ISM_MOD_2FSK);
-	int n = ism433_encode_frame(ch->decoder_id, ch->tx_tpl.bytes, ch->tx_tpl.bit_len, ch->baud_bps, ws->tx_syms, ISM_MAX_SYMS);
-	uint8_t reps = ism_cfg.tx_repeats ? ism_cfg.tx_repeats : ch->tx_tpl.repeats;
-	return start_tx_syms(n, is_fsk, ch->dev_hz, reps, ch->tx_tpl.gap_us);
-}
-
-int ism433_tx_replay(int hist_idx)
-{
-	if (!ism_st.active || ism_st.tx_busy || dvmem_owner != DV_ISM433) return 0;
-	if (hist_idx < 0 || hist_idx >= ism_st.hist_n) return 0;
-	const ism_result_t *r = &ism_st.hist[hist_idx];
-	if (r->dec_id == ISM_DEC_RAW) return 0;
-	const ism_chan_t *ch = &ism_channels[ism_st.ch_idx];
-	ism_ws_t *ws = ws_ptr();
-	int is_fsk = (r->dec_id == ISM_DEC_FSK_NB);
-	uint16_t dev = is_fsk ? (ch->dev_hz ? ch->dev_hz : 5000u) : 0u;
-	uint16_t baud = is_fsk ? (ch->baud_bps ? ch->baud_bps : 4800u) : ch->baud_bps;
-	int n = ism433_encode_frame(r->dec_id, r->raw, r->raw_bits, baud, ws->tx_syms, ISM_MAX_SYMS);
-	uint8_t reps = ism_cfg.tx_repeats ? ism_cfg.tx_repeats : ch->tx_tpl.repeats;
-	return start_tx_syms(n, is_fsk, dev, reps, ch->tx_tpl.gap_us);
-}
-
 void ism433_clear_history(void)
 {
 	ism_st.hist_n = 0;
@@ -614,37 +539,10 @@ void ism433_clear_history(void)
 	ism_st.hist_seq++;
 }
 
-void ism433_tx_abort(void)
-{
-	if (!ism_st.tx_busy) return;
-	t3_stop();
-	rf_ism_tx_end();
-	ism_st.tx_busy = 0;
-	tx_done_flag = 0;
-	tx_elapsed_ms = 0;
-	rx_reset_slicer();
-	c7_audio_flush();
-	const ism_chan_t *ch = &ism_channels[ism_st.ch_idx];
-	if (ism_use_fast_cap(ch)) t3_rx_start();
-}
-
 void ism433_tick(uint32_t ms)
 {
 	if (!ism_st.active || dvmem_owner != DV_ISM433) return;
-	if (ism_st.tx_busy) {
-		tx_elapsed_ms += ms;
-		if (tx_elapsed_ms >= 15000u) ism433_tx_abort();
-	}
-	if (tx_done_flag) {
-		tx_done_flag = 0;
-		tx_elapsed_ms = 0;
-		rf_ism_tx_end();
-		ism_st.tx_busy = 0;
-		rx_reset_slicer();
-		c7_audio_flush();
-		const ism_chan_t *ch = &ism_channels[ism_st.ch_idx];
-		if (ism_use_fast_cap(ch)) t3_rx_start();
-	}
+	if (ism_st.ch_idx >= ism_chan_count) return;
 
 	if (rx_pkt_ready) {
 		WX_SYNC();
@@ -688,26 +586,30 @@ void ism433_tick(uint32_t ms)
 		}
 	}
 
-	if (!ism_st.tx_busy) {
-		rssi_ms += ms;
-		if (rssi_ms >= 100u) {
-			rssi_ms = 0;
-			if (t3_rx_on) {
-				uint16_t live_raw = fc_last_raw;
-				uint16_t peak_raw = fc_win_peak_raw;
-				fc_win_peak_raw = live_raw;
-				ism_st.rssi_dbm = (int16_t)rf_ism_raw_to_dbm(live_raw);
-				int16_t win_pk = (int16_t)rf_ism_raw_to_dbm(peak_raw);
-				if (!ism_st.rssi_peak_valid || win_pk > ism_st.rssi_peak_dbm) {
-					ism_st.rssi_peak_dbm = win_pk;
-					ism_st.rssi_peak_valid = 1;
-				}
-			} else {
-				ism_st.rssi_dbm = (int16_t)rf_ism_rssi_dbm();
-				if (!ism_st.rssi_peak_valid || ism_st.rssi_dbm > ism_st.rssi_peak_dbm) {
-					ism_st.rssi_peak_dbm = ism_st.rssi_dbm;
-					ism_st.rssi_peak_valid = 1;
-				}
+	rssi_ms += ms;
+	if (rssi_ms >= 100u) {
+		rssi_ms = 0;
+		if (t3_rx_on) {
+#if defined(__csky__)
+			uint32_t psr = irq_off();
+#endif
+			uint16_t live_raw = fc_last_raw;
+			uint16_t peak_raw = fc_win_peak_raw;
+			fc_win_peak_raw = live_raw;
+#if defined(__csky__)
+			irq_restore(psr);
+#endif
+			ism_st.rssi_dbm = (int16_t)rf_ism_raw_to_dbm(live_raw);
+			int16_t win_pk = (int16_t)rf_ism_raw_to_dbm(peak_raw);
+			if (!ism_st.rssi_peak_valid || win_pk > ism_st.rssi_peak_dbm) {
+				ism_st.rssi_peak_dbm = win_pk;
+				ism_st.rssi_peak_valid = 1;
+			}
+		} else {
+			ism_st.rssi_dbm = (int16_t)rf_ism_rssi_dbm();
+			if (!ism_st.rssi_peak_valid || ism_st.rssi_dbm > ism_st.rssi_peak_dbm) {
+				ism_st.rssi_peak_dbm = ism_st.rssi_dbm;
+				ism_st.rssi_peak_valid = 1;
 			}
 		}
 	}

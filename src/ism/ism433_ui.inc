@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// WaveX DM-32: 433.92 MHz narrowband narrowband ISM UI (Channel Select -> RX Monitor -> TX Send/Replay -> Decoder Config).
+// WaveX DM-32: 433.92 MHz narrowband ISM RX UI (Channel Select -> RX Monitor -> Decoder Config / History).
 // Included by src/ui.c.
 
-enum { RV_CHSEL = 0, RV_MON = 1, RV_TX = 2, RV_CFG = 3, RV_HIST = 4 };
+enum { RV_CHSEL = 0, RV_MON = 1, RV_CFG = 2, RV_HIST = 3 };
 #define ISM_HIST_VIS 3
 static uint8_t ism_view = RV_MON;
-static int ism_hist_sel, ism_hist_cur, ism_hist_top, ism_tx_row, ism_cfg_row;
-static uint8_t ism_last_seq, ism_last_tx;
+static int ism_hist_sel, ism_hist_cur, ism_hist_top, ism_cfg_row;
+static uint8_t ism_last_seq;
 static int16_t ism_last_rssi = -999;
 static uint32_t ism_last_pkts;
 static char    ism_entry[12];
@@ -31,18 +31,14 @@ static char *ism_put_s10(char *p, int16_t v10)
 
 static void ism_draw_header_pill(void)
 {
-	if (ism_st.tx_busy) {
-		gfx_round(SAFE_W - 44, 24, 40, 18, 6, C_RED, C_BG);
-		gfx_text_c(&f_tiny, SAFE_W - 24, 27, "TX", C_WHITE, C_RED);
-	} else {
-		gfx_round(SAFE_W - 44, 24, 40, 18, 6, C_GREEN, C_BG);
-		gfx_text_c(&f_tiny, SAFE_W - 24, 27, "RX", C_WHITE, C_GREEN);
-	}
+	gfx_round(SAFE_W - 44, 24, 40, 18, 6, C_GREEN, C_BG);
+	gfx_text_c(&f_tiny, SAFE_W - 24, 27, "RX", C_WHITE, C_GREEN);
 }
 
 static void ism_draw_rf_banner(void)
 {
-	const ism_chan_t *ch = &ism_channels[ism_st.ch_idx];
+	uint8_t idx = ism_st.ch_idx < ism_chan_count ? ism_st.ch_idx : 0;
+	const ism_chan_t *ch = &ism_channels[idx];
 	gfx_round(CARD_X, 48, CARD_W, 50, 12, C_CARD, C_BG);
 	gfx_text(&f_small, CARD_X + 10, 53, ch->name, C_TEXT, C_CARD);
 
@@ -58,9 +54,15 @@ static void ism_draw_rf_banner(void)
 	}
 	gfx_text(&f_small, CARD_X + 10, 74, t, C_CYAN, C_CARD);
 
+#if defined(__csky__)
+	const char *ms = ch->mod_type == ISM_MOD_OOK ? "OOK" : ch->mod_type == ISM_MOD_ASK ? "ASK" : "2FSK*";
+	color_t mc = ch->mod_type == ISM_MOD_2FSK ? C_DIM : C_ORANGE;
+#else
 	const char *ms = ch->mod_type == ISM_MOD_OOK ? "OOK" : ch->mod_type == ISM_MOD_ASK ? "ASK" : "2FSK";
-	gfx_round(CARD_X + CARD_W - 76, 73, 38, 17, 5, C_ORANGE, C_CARD);
-	gfx_text_c(&f_tiny, CARD_X + CARD_W - 57, 75, ms, C_WHITE, C_ORANGE);
+	color_t mc = C_ORANGE;
+#endif
+	gfx_round(CARD_X + CARD_W - 76, 73, 38, 17, 5, mc, C_CARD);
+	gfx_text_c(&f_tiny, CARD_X + CARD_W - 57, 75, ms, C_WHITE, mc);
 
 	gfx_round(CARD_X + CARD_W - 34, 73, 28, 17, 5, C_BLUE, C_CARD);
 	gfx_text_c(&f_tiny, CARD_X + CARD_W - 20, 75, "25k", C_WHITE, C_BLUE);
@@ -106,7 +108,7 @@ static void ism_draw_mon(int full)
 
 	if (ism_st.hist_n == 0) {
 		gfx_text_c(&f_small, SAFE_W / 2, 180, "Listening...", C_DIM, C_CARD);
-		gfx_text_c(&f_tiny, SAFE_W / 2, 204, "Up/Dn: Ch  0-9:Freq  OK:Menu", C_DIM, C_CARD);
+		gfx_text_c(&f_tiny, SAFE_W / 2, 204, "Up/Dn: Ch  0-9:Freq  OK:Config", C_DIM, C_CARD);
 	} else {
 		if (ism_hist_sel >= ism_st.hist_n) ism_hist_sel = 0;
 		const ism_result_t *r = &ism_st.hist[ism_hist_sel];
@@ -165,7 +167,7 @@ static void ism_draw_mon(int full)
 		*p++ = ']'; *p = 0;
 		gfx_text(&f_tiny, CARD_X + 10, 240, t, C_DIM, C_CARD);
 	}
-	gfx_text_c(&f_tiny, SAFE_W / 2, 282, "OK:TX/Menu  Up/Dn:Ch  PTT:Hold TX", C_DIM, C_BG);
+	gfx_text_c(&f_tiny, SAFE_W / 2, 282, "OK:Config  Up/Dn:Ch  0-9:Freq", C_DIM, C_BG);
 	gfx_text_c(&f_tiny, SAFE_W / 2, 297, "P1/P2:Hist  *:Clr  #:Chans  Back", C_DIM, C_BG);
 }
 
@@ -183,43 +185,18 @@ static void ism_draw_chsel(void)
 		p = put_s(p, ". ");
 		put_s(p, ism_channels[idx].name);
 		gfx_text(&f_small, CARD_X + 12, y, t, SEL_TX(C_TEXT, sel), sel ? C_SELBG : C_CARD);
+#if defined(__csky__)
+		const char *m = ism_channels[idx].mod_type == ISM_MOD_2FSK ? "2FSK*" :
+		                ism_channels[idx].mod_type == ISM_MOD_ASK ? "ASK" : "OOK";
+		color_t mc = ism_channels[idx].mod_type == ISM_MOD_2FSK ? C_DIM : C_CYAN;
+		gfx_text_r(&f_tiny, CARD_X + CARD_W - 12, y + 3, m, SEL_TX(mc, sel), sel ? C_SELBG : C_CARD);
+#else
 		const char *m = ism_channels[idx].mod_type == ISM_MOD_2FSK ? "2FSK" :
 		                ism_channels[idx].mod_type == ISM_MOD_ASK ? "ASK" : "OOK";
 		gfx_text_r(&f_tiny, CARD_X + CARD_W - 12, y + 3, m, SEL_TX(C_CYAN, sel), sel ? C_SELBG : C_CARD);
+#endif
 	}
 	gfx_text_c(&f_tiny, SAFE_W / 2, 284, "Up/Dn:Select  OK:Monitor  Back", C_DIM, C_BG);
-}
-
-static void ism_draw_tx(void)
-{
-	gfx_fill(0, 0, SAFE_W, SAFE_H, C_BG);
-	status_bar();
-	gfx_text(&f_med, CARD_X + 6, 24, "ISM433 TX", C_TEXT, C_BG);
-	ism_draw_header_pill();
-	ism_draw_rf_banner();
-	gfx_round(CARD_X, 106, CARD_W, 162, 14, C_CARD, C_BG);
-
-	const char *labels[5] = {
-		"Send Channel Template",
-		"Replay Last Decoded",
-		"Power",
-		"Repeats",
-		"Decoder Config >",
-	};
-	for (int i = 0; i < 5; i++) {
-		int y = 116 + i * 29;
-		int sel = (i == ism_tx_row);
-		if (sel) gfx_round(CARD_X + 6, y - 3, CARD_W - 12, 24, 6, C_SELBG, C_CARD);
-		gfx_text(&f_small, CARD_X + 12, y, labels[i], SEL_TX(C_TEXT, sel), sel ? C_SELBG : C_CARD);
-		if (i == 2) {
-			gfx_text_r(&f_small, CARD_X + CARD_W - 12, y, ism_cfg.tx_power < 0 ? "Bench Min" : "Low (1W)",
-			           SEL_TX(C_ORANGE, sel), sel ? C_SELBG : C_CARD);
-		} else if (i == 3) {
-			char t[8]; put_u(t, ism_cfg.tx_repeats, 1, ' ');
-			gfx_text_r(&f_small, CARD_X + CARD_W - 12, y, t, SEL_TX(C_CYAN, sel), sel ? C_SELBG : C_CARD);
-		}
-	}
-	gfx_text_c(&f_tiny, SAFE_W / 2, 284, "PTT:Hold to TX  Up/Dn:Row  Back", C_DIM, C_BG);
 }
 
 static void ism_draw_cfg(void)
@@ -380,13 +357,11 @@ static void ism_draw_hist(int full)
 		gfx_fill(0, 0, SAFE_W, SAFE_H, C_BG);
 		status_bar();
 		gfx_text(&f_med, CARD_X + 6, 24, "ISM433 Hist", C_TEXT, C_BG);
-		gfx_text_c(&f_tiny, SAFE_W / 2, 282, "Up/Dn:Scroll  OK:View  PTT:Replay", C_DIM, C_BG);
-		gfx_text_c(&f_tiny, SAFE_W / 2, 297, "P1/P2:Page  *:Clr  Back", C_DIM, C_BG);
+		gfx_text_c(&f_tiny, SAFE_W / 2, 282, "Up/Dn:Scroll  OK:View  *:Clr", C_DIM, C_BG);
+		gfx_text_c(&f_tiny, SAFE_W / 2, 297, "P1/P2:Page  Back", C_DIM, C_BG);
 	}
 
-	if (ism_st.tx_busy) {
-		ism_draw_header_pill();
-	} else {
+	{
 		char cnt[10], *p = put_u(cnt, ism_st.hist_n, 1, ' ');
 		put_s(p, "/10");
 		color_t pc = ism_st.hist_n ? C_ORANGE : C_SEP;
@@ -424,7 +399,6 @@ static void ism_ui_draw(int full)
 	switch (ism_view) {
 	case RV_CHSEL: ism_draw_chsel(); break;
 	case RV_MON:   ism_draw_mon(full); break;
-	case RV_TX:    ism_draw_tx(); break;
 	case RV_CFG:   ism_draw_cfg(); break;
 	case RV_HIST:  ism_draw_hist(full); break;
 	}
@@ -438,7 +412,6 @@ static void ism_ui_open(void)
 	ism_hist_cur = 0;
 	ism_hist_top = 0;
 	ism_last_seq = ism_st.hist_seq;
-	ism_last_tx = ism_st.tx_busy;
 	ism_last_rssi = -999;
 	ism_last_pkts = ism_st.rx_packets;
 	ism433_enter(ism_st.ch_idx);
@@ -453,49 +426,16 @@ static void ism_ui_leave(void)
 
 static int ism_ui_back(void)
 {
-	if (ism_st.tx_busy) { ism433_tx_abort(); ism_ui_draw(1); return 1; }
 	if (ism_entry[0]) {
 		int n = (int)strlen(ism_entry);
 		ism_entry[n - 1] = 0;
 		ism_draw_rf_banner();
 		return 1;
 	}
-	if (ism_view == RV_CFG) { ism_view = RV_TX; ism_ui_draw(1); return 1; }
-	if (ism_view == RV_TX)  { ism_view = RV_MON; ism_ui_draw(1); return 1; }
+	if (ism_view == RV_CFG) { ism_view = RV_MON; ism_ui_draw(1); return 1; }
 	if (ism_view == RV_CHSEL) { ism_view = RV_MON; ism_ui_draw(1); return 1; }
 	if (ism_view == RV_HIST) { ism_view = RV_MON; ism_ui_draw(1); return 1; }
 	return 0;
-}
-
-static void ism_do_tx(int replay)
-{
-	if (replay && ism_st.hist_n > 0 && ism_hist_sel < ism_st.hist_n && ism_st.hist[ism_hist_sel].dec_id == ISM_DEC_RAW) {
-		toast("Cannot replay RAW");
-		return;
-	}
-	int ok = replay ? ism433_tx_replay(ism_hist_sel) : ism433_tx_template();
-	if (!ok) {
-		uint32_t f_hz = ism_st.freq_hz ? ism_st.freq_hz : ism_channels[ism_st.ch_idx].freq_hz;
-		toast(replay && !ism_st.hist_n ? "No captured packet" : rf_tx_why(f_hz, 1));
-		return;
-	}
-	ism_last_tx = ism_st.tx_busy;
-	ism_ui_draw(1);
-}
-
-static void ism_ui_ptt(int down)
-{
-	if (!down) {
-		if (ism_st.tx_busy) { ism433_tx_abort(); ism_last_tx = 0; ism_ui_draw(1); }
-		return;
-	}
-	if (ism_st.tx_busy) return;
-	if (ism_view == RV_HIST) {
-		ism_hist_sel = ism_hist_cur;
-		ism_do_tx(1);
-		return;
-	}
-	ism_do_tx(ism_view == RV_TX && ism_tx_row == 1);
 }
 
 static void ism_entry_commit(void)
@@ -562,20 +502,8 @@ static void ism_ui_key(int k)
 			ism_view = RV_CHSEL;
 			ism_ui_draw(1);
 		} else if (k == K_OK) {
-			ism_view = RV_TX;
+			ism_view = RV_CFG;
 			ism_ui_draw(1);
-		}
-		return;
-	}
-	if (ism_view == RV_TX) {
-		if (k == K_UP || k == K_DOWN) {
-			ism_tx_row = (ism_tx_row + (k == K_UP ? 4 : 1)) % 5;
-			ism_draw_tx();
-		} else if (k == K_OK) {
-			if (ism_tx_row == 0 || ism_tx_row == 1) toast("Hold PTT to TX");
-			else if (ism_tx_row == 2) { ism_cfg.tx_power = (ism_cfg.tx_power < 0) ? 0 : -1; ism_draw_tx(); }
-			else if (ism_tx_row == 3) { ism_cfg.tx_repeats = (uint8_t)((ism_cfg.tx_repeats % 10) + 1); ism_draw_tx(); }
-			else if (ism_tx_row == 4) { ism_view = RV_CFG; ism_ui_draw(1); }
 		}
 		return;
 	}
@@ -638,11 +566,6 @@ static void ism_ui_tick(uint32_t ms)
 {
 	static uint32_t age_ms;
 	ism433_tick(ms);
-	if (ism_st.tx_busy != ism_last_tx) {
-		ism_last_tx = ism_st.tx_busy;
-		ism_ui_draw(1);
-		return;
-	}
 	if (ism_st.hist_seq != ism_last_seq) {
 		if (ism_st.hist_n > 0 && !ism_st.hist[0].ts_valid) {
 			ui_stamp_hms(&ism_st.hist[0].ts_h, &ism_st.hist[0].ts_m, &ism_st.hist[0].ts_s, &ism_st.hist[0].ts_valid);
@@ -651,6 +574,8 @@ static void ism_ui_tick(uint32_t ms)
 		age_ms = 0;
 		if (ism_view == RV_MON) {
 			ism_hist_sel = 0;
+			ism_last_rssi = ism_st.rssi_dbm;
+			ism_last_pkts = ism_st.rx_packets;
 			ism_ui_draw(0);
 		} else if (ism_view == RV_HIST) {
 			ism_hist_clamp();
@@ -661,6 +586,8 @@ static void ism_ui_tick(uint32_t ms)
 	if (ism_view == RV_MON) {
 		if (ism_st.hist_n && (age_ms += ms) >= 1000u) {
 			age_ms = 0;
+			ism_last_rssi = ism_st.rssi_dbm;
+			ism_last_pkts = ism_st.rx_packets;
 			ism_ui_draw(0);
 		} else if (ism_st.rssi_dbm != ism_last_rssi || ism_st.rx_packets != ism_last_pkts) {
 			ism_last_rssi = ism_st.rssi_dbm;

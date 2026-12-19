@@ -80,8 +80,14 @@ static void sonde_draw_picker(void)
 		int sel = (idx == sonde_pick_i);
 		if (sel) gfx_round(CARD_X + 6, y - 2, CARD_W - 12, 22, 6, C_SELBG, C_CARD);
 		gfx_text(&f_small, CARD_X + 12, y, sonde_profiles[idx].name, SEL_TX(C_TEXT, sel), sel ? C_SELBG : C_CARD);
+#if defined(__csky__)
+		const char *bw_lbl = (idx == SONDE_M10 || idx == SONDE_M20) ? "25k*" : (sonde_profiles[idx].wide_25k ? "25k" : "12.5k");
+		color_t bwc = (idx == SONDE_M10 || idx == SONDE_M20) ? C_DIM : (sonde_profiles[idx].wide_25k ? C_BLUE : C_GREEN);
+		gfx_text_r(&f_tiny, CARD_X + CARD_W - 12, y + 3, bw_lbl, SEL_TX(bwc, sel), sel ? C_SELBG : C_CARD);
+#else
 		gfx_text_r(&f_tiny, CARD_X + CARD_W - 12, y + 3, sonde_profiles[idx].wide_25k ? "25k" : "12.5k",
 		           SEL_TX(sonde_profiles[idx].wide_25k ? C_BLUE : C_GREEN, sel), sel ? C_SELBG : C_CARD);
+#endif
 	}
 	gfx_text_c(&f_tiny, SAFE_W / 2, 284, "Up/Dn:Choose  OK:Select  Back", C_DIM, C_BG);
 }
@@ -145,7 +151,8 @@ static void sonde_draw_hist_card(int slot, int idx)
 	else     gfx_round(ix, iy, iw, ih, 8, body_bg, C_CARD);
 
 	char hdr[20], *hp;
-	const char *badge = d->subtype[0] ? d->subtype : sonde_profiles[d->type].badge;
+	sonde_type_t dt = d->type < SONDE_COUNT ? d->type : SONDE_RS41;
+	const char *badge = d->subtype[0] ? d->subtype : sonde_profiles[dt].badge;
 	strncpy(hdr, badge, 11);
 	hdr[11] = 0;
 	if (d->rx_count > 1u) {

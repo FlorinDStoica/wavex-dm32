@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Host PC unit tests for WaveX DM-32 narrowband ISM433 (OOK/ASK/2-FSK RX & TX).
+// Host PC unit tests for WaveX DM-32 narrowband ISM433 (OOK/ASK/2-FSK RX).
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
@@ -9,10 +9,6 @@
 
 // Minimal stubs for standalone linking without radio.c / rf.c / board.c
 void radio_ism433(int on, uint32_t hz, int is_fsk) { (void)on; (void)hz; (void)is_fsk; }
-int  rf_ism_tx_begin(uint32_t hz, int is_fsk, int power, uint16_t dev_hz) { (void)hz; (void)is_fsk; (void)power; (void)dev_hz; return 0; }
-void rf_ism_tx_ook(int mark) { (void)mark; }
-void rf_ism_tx_fsk(int high) { (void)high; }
-void rf_ism_tx_end(void) {}
 static char test_rf_section = 'A';
 int  rf_ism_rssi_dbm(void) { return -85; }
 uint16_t rf_ism_rssi_raw(void) { return test_rf_section == 'B' ? 222 : 150; }
@@ -579,6 +575,17 @@ static void test_ism433_rssi_e2e(void)
 	test_rssi_protocols_for_section('A', 96, 160);
 	test_rssi_protocols_for_section('B', 168, 240);
 
+	// Verify ism433_uses_t3_fast_cap() reflects channel mod and fast_cap_en toggle
+	ism_cfg.fast_cap_en = 1;
+	ism433_enter(0); // OOK ALL
+	assert(ism433_uses_t3_fast_cap() == 1);
+	ism_cfg.fast_cap_en = 0;
+	assert(ism433_uses_t3_fast_cap() == 0);
+	ism_cfg.fast_cap_en = 1;
+	ism433_select_channel(8); // 2-FSK 4k8
+	assert(ism433_uses_t3_fast_cap() == 0);
+	ism433_leave();
+
 	// Fixed threshold (-85 dBm) on Section B: raw threshold = (-85 + 160 + 36) * 2 = 222
 	ism_sym_t syms[ISM_MAX_SYMS];
 	test_rf_section = 'B';
@@ -587,7 +594,7 @@ static void test_ism433_rssi_e2e(void)
 	ism433_clear_history();
 
 	// Noise floor (168 +/- 4) must produce 0 pulses / 0 packets
-	feed_ism_rssi_noise(200, 168, 4, 80);
+	feed_ism_rssi_noise(200, 168, 4, 100);
 	assert(ism_st.rx_pulses == 0 && ism_st.rx_packets == 0 && ism_st.hist_n == 0);
 
 	// Weak signal below -85 dBm (peak 200 = -96 dBm) must stay silent
@@ -595,7 +602,7 @@ static void test_ism433_rssi_e2e(void)
 		uint8_t raw[5] = { 0x42, 0x80, 0xE1, 0xF3, 0x20 };
 		int n = ism433_encode_frame(ISM_DEC_NEXUS, raw, 36, 1000, syms, ISM_MAX_SYMS);
 		test_now_ms += 3000;
-		feed_ism_syms_rssi(syms, n, 3, 168, 200, 80);
+		feed_ism_syms_rssi(syms, n, 3, 168, 200, 100);
 		assert(ism_st.hist_n == 0);
 	}
 
@@ -604,7 +611,7 @@ static void test_ism433_rssi_e2e(void)
 		uint8_t raw[5] = { 0x42, 0x80, 0xE1, 0xF3, 0x20 };
 		int n = ism433_encode_frame(ISM_DEC_NEXUS, raw, 36, 1000, syms, ISM_MAX_SYMS);
 		test_now_ms += 3000;
-		feed_ism_syms_rssi(syms, n, 3, 168, 240, 80);
+		feed_ism_syms_rssi(syms, n, 3, 168, 240, 100);
 		assert(ism_st.hist_n == 1 && ism_st.hist[0].dec_id == ISM_DEC_NEXUS && ism_st.hist[0].id == 0x42);
 	}
 
@@ -645,6 +652,59 @@ static void test_ism433_fsk_noise_and_24k(void)
 	ism433_leave();
 }
 
+static void test_ism_bounds_and_glitch(void)
+{
+	ism_pulse_data_t pd;
+	ism_result_t res;
+	ism_sym_t syms[ISM_MAX_SYMS];
+
+	// 1. Truncated pulse trains must return 0 cleanly
+	static const uint16_t trunc_n[] = { 0, 1, 7, 11 };
+	memset(&pd, 0, sizeof(pd));
+	for (unsigned k = 0; k < sizeof(trunc_n) / sizeof(trunc_n[0]); k++) {
+		pd.num_pulses = trunc_n[k];
+		assert(ism433_decode_pulses(&pd, ISM_DEC_ALL, 0xFFu, 1000, -80, &res) == 0);
+		assert(ism433_decode_raw_pulses(&pd, -80, &res) == 0);
+	}
+
+	// 2. Malformed num_pulses > ISM_MAX_PULSES must not crash or read OOB
+	for (int i = 0; i < ISM_MAX_PULSES; i++) { pd.pulse[i] = 500; pd.gap[i] = 1000; }
+	pd.num_pulses = 600;
+	(void)ism433_decode_pulses(&pd, ISM_DEC_ALL, 0xFFu, 1000, -80, &res);
+	(void)ism433_decode_raw_pulses(&pd, -80, &res);
+
+	// 3. enc_oregon_v21 must reject bits < 72 (prevents 1-byte over-read)
+	uint8_t raw8[8] = { 0x1D, 0x20, 0x10, 0xA4, 0x05, 0x22, 0x00, 0x50 };
+	assert(ism433_encode_frame(ISM_DEC_OREGON_V21, raw8, 64, 1024, syms, ISM_MAX_SYMS) == 0);
+
+	// 4. RSSI slicer: fc_init guard, flat RSSI (d == 0), and 100 us single-sample glitch rejection
+	ism_cfg.ook_thr_mode = 0;
+	ism_cfg.fast_cap_en = 1;
+	test_rf_section = 'A';
+	ism433_enter(0);
+	ism433_clear_history();
+	ism433_rx_rssi_sample(100, 100); // fc_init sample
+	for (int i = 0; i < 20; i++) ism433_rx_rssi_sample(100, 100); // flat (d == 0)
+	ism433_rx_rssi_sample(220, 100); // single-sample 100 us glitch
+	ism433_rx_rssi_sample(100, 100);
+	for (int i = 0; i < 160; i++) ism433_rx_rssi_sample(100, 100);
+	ism433_tick(10);
+	assert(ism_st.rx_pulses == 0);
+	assert(ism_st.rx_packets == 0);
+
+	// 5. Fixed threshold mode (-85 dBm): 150 on Section A, 222 on Section B
+	test_rf_section = 'A';
+	assert(rf_ism_dbm_to_raw(-85) == 150u);
+	test_rf_section = 'B';
+	assert(rf_ism_dbm_to_raw(-85) == 222u);
+	test_rf_section = 'A';
+
+	// 6. Enter/leave ownership symmetry
+	assert(dvmem_owner == DV_ISM433);
+	ism433_leave();
+	assert(dvmem_owner == DV_NONE);
+}
+
 int main(void)
 {
 	test_channel_table_bw();
@@ -654,6 +714,7 @@ int main(void)
 	test_ism_audit_regressions();
 	test_ism433_rssi_e2e();
 	test_ism433_fsk_noise_and_24k();
+	test_ism_bounds_and_glitch();
 	printf("ism433_test: all 433 ISM unit + 8kHz PCM + 80us RSSI + 24kHz FSK tests passed!\n");
 	return 0;
 }
