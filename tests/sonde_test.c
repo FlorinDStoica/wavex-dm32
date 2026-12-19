@@ -598,6 +598,46 @@ static void test_sonde_audit_regressions(void)
 	}
 }
 
+static void test_sonde_bounds_and_ownership(void)
+{
+	sonde_data_t out;
+
+	// 1. RS92 subframe length byte >= 128 must not wrap uint8_t
+	uint8_t rs92[240];
+	memset(rs92, 0, sizeof(rs92));
+	rs92[6] = 0x65u;
+	rs92[7] = 0xFFu; // 255 * 2 = 510 > 240
+	assert(sonde_decode_rs92_frame(rs92, -95, &out) == 0);
+
+	// 2. M10 and M20 extreme velocities (-32768) must not overflow signed int32_t
+	{
+		uint8_t m10[101];
+		memset(m10, 0, sizeof(m10));
+		m10[0] = 0x64u;
+		m10[4] = 0x80u; m10[5] = 0x00u; // ve = -32768
+		m10[6] = 0x80u; m10[7] = 0x00u; // vn = -32768
+		uint16_t c = test_m10_crc(m10 + 1, 98);
+		m10[99] = (uint8_t)(c >> 8); m10[100] = (uint8_t)(c & 0xFFu);
+		assert(sonde_decode_m10_frame(m10, -90, &out) == 1);
+	}
+	{
+		uint8_t m20[70];
+		memset(m20, 0, sizeof(m20));
+		m20[0] = 0x45u; m20[1] = 0x20u;
+		m20[40] = 0x00u; m20[41] = 0x80u; // ve = -32768 LE
+		m20[42] = 0x00u; m20[43] = 0x80u; // vn = -32768 LE
+		uint16_t c = test_m10_crc(m20 + 1, 67);
+		m20[68] = (uint8_t)(c >> 8); m20[69] = (uint8_t)(c & 0xFFu);
+		assert(sonde_decode_m20_frame(m20, -90, &out) == 1);
+	}
+
+	// 3. Enter/leave ownership symmetry
+	sonde_enter(SONDE_RS41, 403000000u);
+	assert(dvmem_owner == DV_SONDE);
+	sonde_leave();
+	assert(dvmem_owner == DV_NONE);
+}
+
 int main(void)
 {
 	test_sonde_profiles_audit();
@@ -607,6 +647,7 @@ int main(void)
 	test_sonde_pcm_e2e();
 	test_sonde_history_ring();
 	test_sonde_audit_regressions();
+	test_sonde_bounds_and_ownership();
 	printf("sonde_test: all 13-profile 400-406 MHz Radiosonde unit + 8kHz PCM E2E tests passed!\n");
 	return 0;
 }

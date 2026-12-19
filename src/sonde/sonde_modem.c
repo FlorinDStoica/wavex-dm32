@@ -109,7 +109,11 @@ int sonde_decode_m10_frame(const uint8_t f[101], int16_t rssi_dbm, sonde_data_t 
 	int32_t ve = (int32_t)sonde_i16_be(f + 4) * 100 / 200;
 	int32_t vn = (int32_t)sonde_i16_be(f + 6) * 100 / 200;
 	out->climb_cm_s = (int16_t)((int32_t)sonde_i16_be(f + 8) * 100 / 200);
-	out->speed_cm_s = (uint16_t)sonde_isqrt_u32((uint32_t)(ve * ve + vn * vn));
+	{
+		uint64_t s2 = (uint64_t)((int64_t)ve * ve + (int64_t)vn * vn);
+		uint32_t sp = sonde_isqrt_u32(s2 > 0xFFFFFFFFULL ? 0xFFFFFFFFu : (uint32_t)s2);
+		out->speed_cm_s = (uint16_t)(sp > 65535u ? 65535u : sp);
+	}
 	out->sats = f[30];
 	out->fix_ok = (out->lat_e5 != 0 || out->lon_e5 != 0) ? 1u : 0u;
 
@@ -135,7 +139,11 @@ int sonde_decode_m20_frame(const uint8_t f[70], int16_t rssi_dbm, sonde_data_t *
 	int32_t ve = sonde_i16_le(f + 40);
 	int32_t vn = sonde_i16_le(f + 42);
 	out->climb_cm_s = sonde_i16_le(f + 44);
-	out->speed_cm_s = (uint16_t)sonde_isqrt_u32((uint32_t)(ve * ve + vn * vn));
+	{
+		uint64_t s2 = (uint64_t)((int64_t)ve * ve + (int64_t)vn * vn);
+		uint32_t sp = sonde_isqrt_u32(s2 > 0xFFFFFFFFULL ? 0xFFFFFFFFu : (uint32_t)s2);
+		out->speed_cm_s = (uint16_t)(sp > 65535u ? 65535u : sp);
+	}
 	out->sats = f[46];
 	out->fix_ok = (out->lat_e5 != 0 || out->lon_e5 != 0) ? 1u : 0u;
 

@@ -887,6 +887,8 @@ int rf_counter_read(uint32_t *r0d, uint32_t *r0e)	// >0: the frequency in 10 Hz 
 
 // ---- Narrowband 400-406 MHz Radiosonde RX on FD6818 ----
 static uint16_t nb_saved_43, nb_saved_47, nb_saved_48, nb_saved_2b, nb_saved_7e, nb_saved_4a, nb_saved_3f, nb_saved_13;
+static uint16_t nb_saved_51, nb_saved_28, nb_saved_2e, nb_saved_2f, nb_saved_73, nb_saved_37;
+static uint8_t  nb_saved_am;
 
 void rf_nb_rx(uint32_t hz, int is_fsk, int wide_25k)
 {
@@ -895,6 +897,7 @@ void rf_nb_rx(uint32_t hz, int is_fsk, int wide_25k)
 	pa_safe();
 	if (open_now) { speaker(0); open_now = 0; rf.open = 0; }
 	if (!nb_active) {
+		nb_saved_51 = fd_rd(0x51);
 		nb_saved_43 = fd_rd(0x43);
 		nb_saved_47 = fd_rd(0x47);
 		nb_saved_48 = fd_rd(0x48);
@@ -903,6 +906,14 @@ void rf_nb_rx(uint32_t hz, int is_fsk, int wide_25k)
 		nb_saved_4a = fd_rd(0x4A);
 		nb_saved_3f = fd_rd(0x3F);
 		nb_saved_13 = fd_rd(0x13);
+		if (section == 'B') {
+			nb_saved_28 = fd_rd(0x28);
+			nb_saved_2e = fd_rd(0x2E);
+			nb_saved_2f = fd_rd(0x2F);
+			nb_saved_73 = fd_rd(0x73);
+		}
+		if (section == 'A') nb_saved_37 = fd_rd(0x37);
+		nb_saved_am = rf.am;
 	}
 	pin_out(PIN_UHF_LNA, !atten && hz >= UHF_FROM);
 	pin_out(PIN_VHF_LNA, !atten && hz < UHF_FROM);
@@ -947,6 +958,7 @@ void rf_nb_rx(uint32_t hz, int is_fsk, int wide_25k)
 void rf_nb_stop(void)
 {
 	if (!nb_active) return;
+	fd_wr(0x51, nb_saved_51);
 	fd_wr(0x43, nb_saved_43);
 	fd_wr(0x47, nb_saved_47);
 	fd_wr(0x48, nb_saved_48);
@@ -955,9 +967,15 @@ void rf_nb_stop(void)
 	fd_wr(0x4A, nb_saved_4a);
 	fd_wr(0x3F, nb_saved_3f);
 	fd_wr(0x13, nb_saved_13);
-	if (section == 'B') fd_wr(0x73, B_AFC_ON);
-	if (section == 'A') fd_wr(0x37, 0x1F0F);
+	if (section == 'B') {
+		fd_wr(0x28, nb_saved_28);
+		fd_wr(0x2E, nb_saved_2e);
+		fd_wr(0x2F, nb_saved_2f);
+		fd_wr(0x73, nb_saved_73);
+	}
+	if (section == 'A') fd_wr(0x37, nb_saved_37);
 	if (fm_rx_db) fm_af();
+	rf.am = nb_saved_am;
 	nb_active = 0;
 	cur_tone = 0xFFFF;
 }

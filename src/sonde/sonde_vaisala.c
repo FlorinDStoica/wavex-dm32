@@ -147,8 +147,13 @@ int sonde_decode_rs41_frame(const uint8_t raw_frame[320], int16_t rssi_dbm, sond
 				double ve = -so * vx + co * vy;
 				double vn = -sl * co * vx - sl * so * vy + cl * vz;
 				double vu =  cl * co * vx + cl * so * vy + sl * vz;
+				if (vu > 32767.0) vu = 32767.0;
+				else if (vu < -32768.0) vu = -32768.0;
 				out->climb_cm_s = (int16_t)vu;
-				out->speed_cm_s = (uint16_t)m_sqrt(ve * ve + vn * vn);
+				double spd = m_sqrt(ve * ve + vn * vn);
+				if (spd > 65535.0) spd = 65535.0;
+				else if (spd < 0.0) spd = 0.0;
+				out->speed_cm_s = (uint16_t)spd;
 				out->sats = pl[18];
 				out->fix_ok = 1;
 				got_gps = 1;
@@ -231,11 +236,11 @@ int sonde_decode_rs92_frame(const uint8_t frame[240], int16_t rssi_dbm, sonde_da
 	int got_status = 0;
 	while (pos + 4 < 240) {
 		uint8_t stype = frame[pos];
-		uint8_t slen = (uint8_t)(frame[pos + 1] * 2u);
+		int slen = (int)frame[pos + 1] * 2;
 		if (stype == 0x00 || stype == 0xFF || pos + 2 + slen + 2 > 240) break;
 		const uint8_t *pl = &frame[pos + 2];
 		uint16_t crc_pkt = sonde_u16_le(&frame[pos + 2 + slen]);
-		if (crc_pkt == sonde_crc16_ccitt(pl, slen, 0xFFFFu)) {
+		if (crc_pkt == sonde_crc16_ccitt(pl, (unsigned)slen, 0xFFFFu)) {
 			if (stype == 0x65 && slen >= 12) {
 				out->frame_num = sonde_u16_le(pl);
 				for (int k = 0; k < 8; k++) {
