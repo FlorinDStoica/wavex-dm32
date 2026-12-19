@@ -35,7 +35,6 @@
 #include "pocsag.h"
 #include "same.h"
 #include "ssdv.h"		// APRS+ (EA7JRS): SSDV images in FSK (tap 12)
-#include "sonde/sonde.h"
 #include "ism/ism433.h"
 #include "sstv.h"
 #include "tonefind.h"
@@ -799,8 +798,6 @@ static uint16_t trunk_lock[8]; static int trunk_nlock;
 uint8_t dsp_load;		// % of the time in the NXDN / P25 demodulator and vocoder (Radio check)
 uint8_t p25_load[3];		// EA7JRS: P25's share, demodulator / codes / vocoder (%)
 static int tap_mode;
-static uint8_t sonde_on, sonde_wide;
-static uint32_t sonde_hz;
 static uint8_t ism_on, ism_fsk;
 static uint32_t ism_hz;
 static int t3_on, nxt_on, roam_on, hot_on;
@@ -1048,19 +1045,6 @@ static void tune(void)
 	// background did too (since 0.9.11), so with Settings > Text alerts on, an FM channel or the VFO played no voice
 	// on the home screen, while dual watch, scan, AM, the apps and broadcast FM still worked (GitHub #1 and #11).
 	// In the background the texts come from the normal FM audio now (pump, DEC_TEXT), and voice plays as always
-	if (sonde_on) {
-		uint32_t hz = sonde_hz;
-		if (rf_napping()) rf_sleep(0);
-		tap_stop();
-		if (dmr_active()) dmr_stop();
-		rf_nb_rx(hz, 1, sonde_wide);
-		c7_tap(1);
-		voice_init();
-		tap_mode = 14;
-		rf.hz = hz;
-		view();
-		return;
-	}
 	if (ism_on) {
 		uint32_t hz = ism_hz;
 		if (rf_napping()) rf_sleep(0);
@@ -1732,26 +1716,8 @@ void radio_tone_find(int on)		// listen for the tone (no voice meanwhile)
 	tune();
 }
 void radio_ssdv(int baud) { if (baud != ssdv_baud) { ssdv_baud = baud; if (baud) rf_decode(0); tune(); } }	// 0 off; 4800 / 2400 (EA7JRS)
-void radio_sonde(int on, uint32_t hz, int wide_25k)
-{
-	if (on && ism_on) {
-		ism_on = 0;
-		rf_ism_stop();
-		tap_stop();
-	}
-	sonde_on = (uint8_t)(on != 0);
-	sonde_hz = hz;
-	sonde_wide = (uint8_t)(wide_25k != 0);
-	if (sonde_on) { rf_decode(0); tune(); }
-	else { rf_nb_stop(); tap_stop(); tune(); }
-}
 void radio_ism433(int on, uint32_t hz, int is_fsk)
 {
-	if (on && sonde_on) {
-		sonde_on = 0;
-		rf_nb_stop();
-		tap_stop();
-	}
 	ism_on = (uint8_t)(on != 0);
 	ism_hz = hz;
 	ism_fsk = (uint8_t)(is_fsk != 0);
@@ -2349,7 +2315,6 @@ void radio_tick(uint32_t ms)
 			else if (tap_mode == 8) m17_samples(buf, n); else if (tap_mode == 9) dstar_samples(buf, n); else if (tap_mode == 10) pager_feed(buf, n);
 			else if (tap_mode == 11) tonefind_samples(buf, n); else if (tap_mode == 12) ssdvrx_samples(buf, n);
 			else if (tap_mode == 13) ism433_rx_samples(buf, n);
-			else if (tap_mode == 14) sonde_rx_samples(buf, n);
 			else if (tap_mode == 7) wxtext_samples(buf, n); else nxdn_samples(buf, n);
 			n = c7_audio_half(buf);
 		}
@@ -2394,7 +2359,6 @@ void radio_tick(uint32_t ms)
 		else if (tap_mode == 11) { if (n) tonefind_samples(buf, n); on = 0; }	// the tone finder
 		else if (tap_mode == 12) { if (n) ssdvrx_samples(buf, n); on = 0; }	// SSDV (EA7JRS)
 		else if (tap_mode == 13) { if (n) ism433_rx_samples(buf, n); on = 0; }
-		else if (tap_mode == 14) { if (n) sonde_rx_samples(buf, n); on = 0; }
 		else if (tap_mode == 7) {
 			if (n) wxtext_samples(buf, n);
 			{ static int hushed; int h = wxtext_hush(); if (h != hushed) { hushed = h; rf_mute(h); } }	// no warble on the speaker
@@ -2415,7 +2379,7 @@ void radio_tick(uint32_t ms)
 			p25_t_dem = p25_t_fec = p25_t_voc = 0;
 		}
 		if (on != rv.rx) { rv.rx = on; rv.level = rv.rx ? 9 : 0; changed = 1; }
-		if (tap_mode != 7 && tap_mode != 10 && tap_mode != 11 && tap_mode != 12 && tap_mode != 13 && tap_mode != 14 && scan_digital(ms, on)) changed = 1;	// (the Text, Pager, Tone, SSDV, ISM433 and RSonde taps have no "call")
+		if (tap_mode != 7 && tap_mode != 10 && tap_mode != 11 && tap_mode != 12 && tap_mode != 13 && scan_digital(ms, on)) changed = 1;	// (the Text, Pager, Tone, SSDV and ISM433 taps have no "call")
 		if (tap_mode >= 2 && tap_mode <= 9 && tap_mode != 7) dual_tick(ms, on);	// dual watch with a digital side in use (bug 25)
 		return;
 	}
