@@ -23,7 +23,6 @@ BRANCH_CONFIG = {
         "own_paths": [
             "src/ism",
             "tests/ism433_test.c",
-            "tests/ism433_sim_test.sh",
         ],
         "shared_files": [
             "src/rf.h",
@@ -50,7 +49,6 @@ BRANCH_CONFIG = {
         "own_paths": [
             "src/sonde",
             "tests/sonde_test.c",
-            "tests/sonde_sim_test.sh",
         ],
         "shared_files": [
             "src/rf.h",
@@ -215,11 +213,14 @@ def main():
                     if rev_chk.returncode == 0:
                         print("Shared patch already applied.")
                     else:
-                        apply_res = subprocess.run(["git", "apply", "--3way", str(patch_path)],
-                                                   capture_output=True, text=True)
-                        if apply_res.returncode != 0:
-                            print(f"Error applying shared patch on {target}:\n{apply_res.stderr}", file=sys.stderr)
+                        fwd_chk = subprocess.run(["git", "apply", "--check", str(patch_path)],
+                                                 capture_output=True, text=True)
+                        if fwd_chk.returncode != 0:
+                            print(f"Error: shared patch does not apply cleanly on {target}:\n{fwd_chk.stderr}",
+                                  file=sys.stderr)
+                            run(["git", "reset", "--hard", "HEAD"], check=False)
                             sys.exit(1)
+                        run(["git", "apply", "--index", str(patch_path)])
                         print("Applied shared patch hunks.")
                 finally:
                     patch_path.unlink(missing_ok=True)
