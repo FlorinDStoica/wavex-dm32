@@ -8,7 +8,7 @@ shared files (src/rf.c, src/rf.h, sim/sim_hw.c, tests/rf_test.c) based on the
 target branch's existing function boundaries.
 
 Usage:
-    python3 tools/sync_branches.py [--dry-run] [--push] [--since <ref>]
+    python3 tools/sync_branches.py [--dry-run] [--since <ref>]
     python3 tools/sync_branches.py --target feature/ism433 --dry-run
 """
 import argparse
@@ -130,15 +130,30 @@ def filter_shared_patch(source, since, target, cfg):
     return "".join(patch_parts)
 
 
+def get_git_identity(source):
+    """Return extra -c args for git commit if user.name/email are unset."""
+    name = run(["git", "config", "--get", "user.name"], check=False).strip()
+    email = run(["git", "config", "--get", "user.email"], check=False).strip()
+    if name and email:
+        return []
+    if not name:
+        name = run(["git", "log", "-1", "--format=%an", source], check=False).strip()
+    if not email:
+        email = run(["git", "log", "-1", "--format=%ae", source], check=False).strip()
+    if not name or not email:
+        print("Error: git user.name/user.email not configured. Set them with git config.", file=sys.stderr)
+        sys.exit(1)
+    return ["-c", f"user.name={name}", "-c", f"user.email={email}"]
+
+
 def main():
-    ap = argparse.ArgumentParser(description="Sync feature/ism433 and feature/radiosonde from feature/all.")
+    ap = argparse.ArgumentParser(description="Locally sync feature/ism433 and feature/radiosonde from feature/all.")
     ap.add_argument("--source", default="feature/all", help="Source integration branch (default: feature/all)")
     ap.add_argument("--since", default=None, help="Base commit/ref for shared-file diff (default: <source>~1)")
     ap.add_argument("--target", action="append", choices=list(BRANCH_CONFIG.keys()),
                     help="Target branch(es) to update (default: both)")
     ap.add_argument("--message", default=None, help="Commit message for synced branches")
     ap.add_argument("--dry-run", action="store_true", help="Show planned changes without modifying branches")
-    ap.add_argument("--push", action="store_true", help="Push updated branches to origin")
     args = ap.parse_args()
 
     since = args.since or f"{args.source}~1"
@@ -150,6 +165,7 @@ def main():
         print("Error: working tree is not clean. Commit or stash changes first.", file=sys.stderr)
         sys.exit(1)
 
+    git_id = [] if args.dry_run else get_git_identity(args.source)
     orig_branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"]).strip()
     source_sha = run(["git", "rev-parse", "--short", args.source]).strip()
     msg = args.message or f"Sync from {args.source} ({source_sha})"
@@ -217,14 +233,17 @@ def main():
             print("Committed files:")
             for f in staged.splitlines():
                 print(f"  {f}")
-            run(["git", "commit", "-m", msg])
-            if args.push:
-                run(["git", "push", "origin", target], capture=False)
+            run(["git"] + git_id + ["commit", "-m", msg])
             print()
+    except Exception:
+        cur = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False).strip()
+        if cur and cur != orig_branch:
+            run(["git", "reset", "--hard", "HEAD"], check=False)
+        raise
     finally:
-        cur = run(["git", "rev-parse", "--abbrev-ref", "HEAD"]).strip()
-        if cur != orig_branch:
-            run(["git", "checkout", orig_branch])
+        cur = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], check=False).strip()
+        if cur and cur != orig_branch:
+            run(["git", "checkout", orig_branch], check=False)
 
 
 if __name__ == "__main__":
