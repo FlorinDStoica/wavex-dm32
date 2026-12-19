@@ -117,6 +117,7 @@ void ism433_leave(void);
 void ism433_select_channel(int ch_idx);
 void ism433_set_freq(uint32_t hz);
 void ism433_rx_samples(const int16_t *pcm, int n);
+void ism433_rx_rssi_sample(uint16_t raw, uint32_t dt_us);
 void ism433_tick(uint32_t ms);
 int  ism433_tx_template(void);		// encode & TX active channel's tx_tpl
 int  ism433_tx_replay(int hist_idx);	// re-encode & TX hist[hist_idx]

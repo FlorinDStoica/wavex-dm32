@@ -568,6 +568,34 @@ static void test_sonde_audit_regressions(void)
 	assert(sonde_st.active == 1 && dvmem_owner == DV_SONDE);
 	sonde_leave();
 	assert(sonde_st.active == 0 && dvmem_owner == DV_NONE);
+
+	// 3. DFM all-zero and all-0xFF Hamming(8,4) false-positive rejection
+	uint8_t bad_dfm[33];
+	memset(bad_dfm, 0x00, sizeof(bad_dfm));
+	assert(sonde_decode_dfm_frame(bad_dfm, -105, &sd) == 0);
+	memset(bad_dfm, 0xFF, sizeof(bad_dfm));
+	assert(sonde_decode_dfm_frame(bad_dfm, -105, &sd) == 0);
+
+	// 4. Low-level silence/noise rejection across demodulators (no false syncs)
+	static const sonde_type_t noise_types[] = {
+		SONDE_DFM, SONDE_IMET4, SONDE_IMET54, SONDE_MRZ, SONDE_MTS01
+	};
+	int16_t low_noise[80];
+	uint32_t rng = 0x55AA1234u;
+	for (unsigned ti = 0; ti < sizeof(noise_types) / sizeof(noise_types[0]); ti++) {
+		sonde_enter(noise_types[ti], 403000000u);
+		sonde_clear_history();
+		for (int blk = 0; blk < 20; blk++) {
+			for (int i = 0; i < 80; i++) {
+				rng = rng * 1664525u + 1013904223u;
+				low_noise[i] = (int16_t)(((int32_t)(rng >> 16) % 101) - 50);
+			}
+			sonde_rx_samples(low_noise, 80);
+			sonde_tick(10);
+		}
+		assert(sonde_st.syncs == 0 && sonde_st.frames_ok == 0);
+		sonde_leave();
+	}
 }
 
 int main(void)

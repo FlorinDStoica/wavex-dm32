@@ -7,6 +7,7 @@ enum { SV_MON = 0, SV_PICK = 1, SV_HIST = 2 };
 static uint8_t  sonde_view = SV_MON;
 static uint8_t  sonde_last_seq, sonde_last_hist_seq;
 static int16_t  sonde_last_rssi = -999;
+static uint32_t sonde_last_bad;
 static char     sonde_entry[12];
 static char     sonde_last_sub[12];
 static int      sonde_pick_i;
@@ -556,8 +557,9 @@ static void sonde_ui_tick(uint32_t ms)
 	} else if (sonde_st.frames_ok && (sonde_age_ms += ms) >= 1000u) {
 		sonde_age_ms = 0;
 		sonde_draw(0);
-	} else if (sonde_st.rssi_dbm != sonde_last_rssi) {
+	} else if (sonde_st.rssi_dbm != sonde_last_rssi || sonde_st.frames_bad != sonde_last_bad) {
 		sonde_last_rssi = sonde_st.rssi_dbm;
+		sonde_last_bad = sonde_st.frames_bad;
 		sonde_draw_rssi_bar();
 	}
 }

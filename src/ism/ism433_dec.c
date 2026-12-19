@@ -36,6 +36,7 @@ static int dec_nexus(const ism_pulse_data_t *p, int16_t rssi, ism_bitbuf_t *bb, 
 	if (bb->bits_per_row[r] > 40) return 0;
 	uint8_t const_bits = (uint8_t)((b[3] >> 4) & 0x0Fu);
 	if (const_bits != 0x0Fu) return 0;
+	if (b[0] == 0xFFu && b[1] == 0xFFu && b[2] == 0xFFu && b[3] == 0xFFu && (b[4] & 0xF0u) == 0xF0u) return 0;
 
 	init_res(out, "Nexus-TH", ISM_DEC_NEXUS, rssi);
 	out->id = b[0];
@@ -194,6 +195,7 @@ static int dec_acurite_606tx(const ism_pulse_data_t *p, int16_t rssi, ism_bitbuf
 	for (uint16_t r = 0; r < bb->num_rows; r++) {
 		if (bb->bits_per_row[r] != 32) continue;
 		const uint8_t *b = bb->bb[r];
+		if ((b[0] | b[1] | b[2] | b[3]) == 0) continue;
 		if (ism_lfsr_digest8(b, 3, 0x98, 0xF1) != b[3]) continue;
 		init_res(out, "Acurite-606TX", ISM_DEC_ACURITE_606TX, rssi);
 		out->id = b[0];
@@ -292,6 +294,7 @@ static int dec_lacrosse_tx141(const ism_pulse_data_t *p, int16_t rssi, ism_bitbu
 	for (uint16_t r = 0; r < bb->num_rows; r++) {
 		if (bb->bits_per_row[r] != 40) continue;
 		const uint8_t *b = bb->bb[r];
+		if ((b[0] | b[1] | b[2] | b[3] | b[4]) == 0) continue;
 		if (ism_lfsr_digest8(b, 4, 0x31, 0xF4) != b[4]) continue;
 
 		init_res(out, "LaCrosse-TX141", ISM_DEC_LACROSSE_TX141, rssi);
@@ -362,6 +365,7 @@ static int dec_ev1527(const ism_pulse_data_t *p, int16_t rssi, ism_bitbuf_t *bb,
 	if (r < 0 || (bb->bits_per_row[r] != 24 && bb->bits_per_row[r] != 25)) return 0;
 
 	const uint8_t *b = bb->bb[r];
+	if ((b[0] | b[1] | b[2]) == 0 || (b[0] == 0xFFu && b[1] == 0xFFu && b[2] == 0xFFu)) return 0;
 	init_res(out, "EV1527-Remote", ISM_DEC_EV1527, rssi);
 	out->id = ((uint32_t)b[0] << 12) | ((uint32_t)b[1] << 4) | (uint32_t)(b[2] >> 4);
 	uint8_t key = (uint8_t)(b[2] & 0x0Fu);
@@ -388,55 +392,65 @@ static int enc_ev1527(const uint8_t *raw, uint8_t bits, ism_sym_t *syms, int max
 }
 
 // ---- 7. Narrowband 2-FSK Weather (lacrosse_tx35 / wh1080): 4800/9600 bps, 0x2DD4 sync, CRC-8 0x31 ----
-static uint8_t get_bit_at(const uint8_t *buf, int idx)
+static void fsk_push_bit(uint64_t *sr, int *seen, uint8_t bit, int *found, ism_result_t *out, int16_t rssi)
 {
-	return (uint8_t)((buf[idx >> 3] >> (7 - (idx & 7))) & 1u);
+	if (*found) return;
+	*sr = (*sr << 1) | (bit & 1u);
+	if (*seen < 56) { (*seen)++; if (*seen < 56) return; }
+	uint16_t sync = (uint16_t)((*sr >> 40) & 0xFFFFu);
+	int inv = 0;
+	if (sync == 0x2DD4u) inv = 0;
+	else if (sync == 0xD22Bu) inv = 1;
+	else return;
+
+	uint8_t msg[5];
+	uint64_t payload = *sr & 0xFFFFFFFFFFULL;
+	for (int i = 0; i < 5; i++) {
+		msg[i] = (uint8_t)(((payload >> ((4 - i) * 8)) & 0xFFu) ^ (inv ? 0xFFu : 0x00u));
+	}
+	if ((msg[0] | msg[1] | msg[2] | msg[3] | msg[4]) == 0) return;
+	if (ism_crc8(msg, 4, 0x31, 0x00) != msg[4]) return;
+
+	init_res(out, "FSK-NB-TH", ISM_DEC_FSK_NB, rssi);
+	out->id = msg[0];
+	out->channel = (uint8_t)(((msg[1] >> 4) & 3u) + 1u);
+	out->battery_ok = (uint8_t)((msg[1] >> 7) & 1u);
+	int16_t tr = (int16_t)(((uint16_t)(msg[1] & 0x0Fu) << 12) | ((uint16_t)msg[2] << 4)) >> 4;
+	out->temp_c_x10 = tr;
+	out->humidity = (msg[3] <= 100u) ? msg[3] : ISM_HUM_NA;
+	out->crc_ok = 1;
+	strcpy(out->state, out->battery_ok ? "OK" : "BAT LOW");
+	set_raw(out, msg, 40);
+	*found = 1;
 }
 
 static int dec_fsk_nb(const ism_pulse_data_t *p, uint16_t baud_bps, int16_t rssi, ism_bitbuf_t *bb, ism_result_t *out)
 {
+	(void)bb;
 	if (!baud_bps) baud_bps = 4800;
 	uint16_t bit_us = (uint16_t)(1000000u / baud_bps);
-	ism_slice_pcm(p, bit_us, 10000, bb);
+	if (!bit_us) return 0;
 
-	for (uint16_t r = 0; r < bb->num_rows; r++) {
-		int nbits = (int)bb->bits_per_row[r];
-		if (nbits < 56) continue;
-		const uint8_t *row = bb->bb[r];
-		for (int i = 0; i + 56 <= nbits; i++) {
-			uint16_t sync = 0;
-			for (int k = 0; k < 16; k++) sync = (uint16_t)((sync << 1) | get_bit_at(row, i + k));
-			int inv = 0;
-			if (sync == 0x2DD4u) inv = 0;
-			else if (sync == 0xD22Bu) inv = 1;
-			else continue;
+	uint64_t sr = 0;
+	int seen = 0, found = 0;
+	for (uint16_t i = 0; i < p->num_pulses && !found; i++) {
+		uint32_t m_bits = ((uint32_t)p->pulse[i] + bit_us / 2u) / bit_us;
+		if (m_bits == 0) m_bits = 1;
+		if (m_bits > 64) m_bits = 64;
+		for (uint32_t k = 0; k < m_bits && !found; k++) fsk_push_bit(&sr, &seen, 1u, &found, out, rssi);
 
-			uint8_t msg[6];
-			memset(msg, 0, sizeof(msg));
-			for (int byte_i = 0; byte_i < 5; byte_i++) {
-				uint8_t v = 0;
-				for (int k = 0; k < 8; k++) {
-					uint8_t b = (uint8_t)(get_bit_at(row, i + 16 + byte_i * 8 + k) ^ inv);
-					v = (uint8_t)((v << 1) | b);
-				}
-				msg[byte_i] = v;
-			}
-			if (ism_crc8(msg, 4, 0x31, 0x00) != msg[4]) continue;
-
-			init_res(out, "FSK-NB-TH", ISM_DEC_FSK_NB, rssi);
-			out->id = msg[0];
-			out->channel = (uint8_t)(((msg[1] >> 4) & 3u) + 1u);
-			out->battery_ok = (uint8_t)((msg[1] >> 7) & 1u);
-			int16_t tr = (int16_t)(((uint16_t)(msg[1] & 0x0Fu) << 12) | ((uint16_t)msg[2] << 4)) >> 4;
-			out->temp_c_x10 = tr;
-			out->humidity = (msg[3] <= 100u) ? msg[3] : ISM_HUM_NA;
-			out->crc_ok = 1;
-			strcpy(out->state, out->battery_ok ? "OK" : "BAT LOW");
-			set_raw(out, msg, 40);
-			return 1;
+		uint16_t g = p->gap[i];
+		if (g > 10000u) {
+			sr = 0;
+			seen = 0;
+		} else {
+			uint32_t s_bits = ((uint32_t)g + bit_us / 2u) / bit_us;
+			if (s_bits == 0) s_bits = 1;
+			if (s_bits > 64) s_bits = 64;
+			for (uint32_t k = 0; k < s_bits && !found; k++) fsk_push_bit(&sr, &seen, 0u, &found, out, rssi);
 		}
 	}
-	return 0;
+	return found;
 }
 
 static int enc_fsk_nb(const uint8_t *raw, uint8_t bits, uint16_t baud_bps, ism_sym_t *syms, int max_syms)
@@ -548,6 +562,12 @@ int ism433_decode_raw_pulses_bb(const void *pulse_data, int16_t rssi_dbm, void *
 	}
 	if (ns < 8) return 0;
 	uint16_t t_s = samp[ns / 4];
+	if (t_s < 100u) return 0;
+	int good_gaps = 0;
+	for (uint16_t i = 0; i < p->num_pulses; i++) {
+		if (p->gap[i] >= 100u && p->gap[i] <= 10000u) good_gaps++;
+	}
+	if (good_gaps < 8) return 0;
 	uint16_t t_l = samp[(ns * 3) / 4];
 	if (t_l <= t_s) t_l = (uint16_t)(t_s * 2u);
 

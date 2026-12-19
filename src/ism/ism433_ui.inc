@@ -8,6 +8,7 @@ static uint8_t ism_view = RV_MON;
 static int ism_hist_sel, ism_hist_cur, ism_hist_top, ism_tx_row, ism_cfg_row;
 static uint8_t ism_last_seq, ism_last_tx;
 static int16_t ism_last_rssi = -999;
+static uint32_t ism_last_pkts;
 static char    ism_entry[12];
 
 static char *ism_put_hex_u32(char *p, uint32_t v, int nibs)
@@ -439,6 +440,7 @@ static void ism_ui_open(void)
 	ism_last_seq = ism_st.hist_seq;
 	ism_last_tx = ism_st.tx_busy;
 	ism_last_rssi = -999;
+	ism_last_pkts = ism_st.rx_packets;
 	ism433_enter(ism_st.ch_idx);
 	ism_ui_draw(1);
 }
@@ -660,8 +662,9 @@ static void ism_ui_tick(uint32_t ms)
 		if (ism_st.hist_n && (age_ms += ms) >= 1000u) {
 			age_ms = 0;
 			ism_ui_draw(0);
-		} else if (ism_st.rssi_dbm != ism_last_rssi) {
+		} else if (ism_st.rssi_dbm != ism_last_rssi || ism_st.rx_packets != ism_last_pkts) {
 			ism_last_rssi = ism_st.rssi_dbm;
+			ism_last_pkts = ism_st.rx_packets;
 			ism_draw_rssi_bar();
 		}
 	} else if (ism_view == RV_HIST) {

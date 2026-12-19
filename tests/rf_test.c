@@ -46,6 +46,7 @@ void delay_ms(uint32_t ms) { (void)ms; }
 uint32_t irq_off(void) { return 0; }
 void irq_restore(uint32_t p) { (void)p; }
 static uint32_t t_ms; uint32_t millis(void) { return t_ms; }	// 1.5 (PR #86): the transmit time counted for the 50 % limit
+static uint32_t t_ticks; uint32_t board_ticks(void) { return t_ticks += 22u; }
 static uint32_t duty_got; void radio_duty_add(uint32_t ms) { duty_got += ms; }
 // ---- the HR_C7000 and the calibration ----
 static int c7_tone_type = -1, c7_tx;

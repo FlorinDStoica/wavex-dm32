@@ -627,4 +627,6 @@ void rf_ism_tx_fsk(int high) { (void)high; }
 void rf_ism_tx_end(void) { sim_ism_txing = 0; }
 int  rf_ism_rssi_dbm(void) { return fake(at); }
 uint16_t rf_ism_rssi_raw(void) { int d = fake(at); return (uint16_t)((d + 160) * 2); }
+int  rf_ism_raw_to_dbm(uint16_t raw) { return (int)((raw & 0x1FFu) >> 1) - 160; }
+uint16_t rf_ism_dbm_to_raw(int dbm) { int v = (dbm + 160) * 2; return (uint16_t)(v < 0 ? 0 : v > 511 ? 511 : v); }
 void c7_audio_flush(void) {}
