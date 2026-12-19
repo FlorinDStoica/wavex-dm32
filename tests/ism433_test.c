@@ -13,8 +13,17 @@ int  rf_ism_tx_begin(uint32_t hz, int is_fsk, int power, uint16_t dev_hz) { (voi
 void rf_ism_tx_ook(int mark) { (void)mark; }
 void rf_ism_tx_fsk(int high) { (void)high; }
 void rf_ism_tx_end(void) {}
+static char test_rf_section = 'A';
 int  rf_ism_rssi_dbm(void) { return -85; }
-uint16_t rf_ism_rssi_raw(void) { return 150; }
+uint16_t rf_ism_rssi_raw(void) { return test_rf_section == 'B' ? 222 : 150; }
+int  rf_ism_raw_to_dbm(uint16_t raw) { return (int)((raw & 0x1FFu) >> 1) - 160 - (test_rf_section == 'B' ? 36 : 0); }
+uint16_t rf_ism_dbm_to_raw(int dbm)
+{
+	int v = (dbm + 160 + (test_rf_section == 'B' ? 36 : 0)) * 2;
+	if (v < 0) v = 0;
+	if (v > 511) v = 511;
+	return (uint16_t)v;
+}
 uint32_t rf_rx_max(void) { return 1300000000u; }
 static uint32_t test_now_ms = 1000;
 uint32_t millis(void) { return test_now_ms; }
@@ -350,11 +359,290 @@ static void test_ism_audit_regressions(void)
 	assert(ism433_decode_raw_pulses(&pd, -75, &res) == 1);
 	assert(strlen(res.state) < sizeof(res.state));
 
-	// 2. dvmem lifecycle on enter / leave
+	// 2. dvmem lifecycle on enter / leave + channel switch preserves custom frequency
 	ism433_enter(0);
 	assert(ism_st.active == 1 && dvmem_owner == DV_ISM433);
+	ism433_set_freq(433915000u);
+	assert(ism_st.freq_hz == 433915000u);
+	ism433_select_channel(1);
+	assert(ism_st.ch_idx == 1 && ism_st.freq_hz == 433915000u);
+	ism433_select_channel(8);
+	assert(ism_st.ch_idx == 8 && ism_st.freq_hz == 433915000u);
+	ism433_set_freq(433920000u);
 	ism433_leave();
 	assert(ism_st.active == 0 && dvmem_owner == DV_NONE);
+
+	// 3. All-zero payload rejection (real-device false CRC OK regression)
+	{
+		// Acurite-606TX: 32 short gaps (all zero bits)
+		memset(&pd, 0, sizeof(pd));
+		pd.num_pulses = 32;
+		for (int i = 0; i < 32; i++) {
+			pd.pulse[i] = 500;
+			pd.gap[i] = (i == 31) ? 12000 : 2000;
+		}
+		assert(ism433_decode_pulses(&pd, ISM_DEC_ACURITE_606TX, 0xFFu, 2500, -106, &res) == 0);
+	}
+	{
+		// LaCrosse-TX141: 4 sync pulses + 40 short PWM pulses (all zero bits)
+		memset(&pd, 0, sizeof(pd));
+		pd.num_pulses = 44;
+		for (int i = 0; i < 4; i++) { pd.pulse[i] = 833; pd.gap[i] = 833; }
+		for (int i = 4; i < 44; i++) {
+			pd.pulse[i] = 208;
+			pd.gap[i] = (i == 43) ? 12000 : 417;
+		}
+		assert(ism433_decode_pulses(&pd, ISM_DEC_LACROSSE_TX141, 0xFFu, 2400, -104, &res) == 0);
+	}
+	{
+		// EV1527: 2 repeated rows of 24 short PWM pulses (all zero bits)
+		memset(&pd, 0, sizeof(pd));
+		pd.num_pulses = 48;
+		for (int i = 0; i < 24; i++) {
+			pd.pulse[i] = 350;
+			pd.gap[i] = (i == 23) ? 10850 : 1050;
+			pd.pulse[24 + i] = 350;
+			pd.gap[24 + i] = (i == 23) ? 15000 : 1050;
+		}
+		assert(ism433_decode_pulses(&pd, ISM_DEC_EV1527, 0xFFu, 1500, -106, &res) == 0);
+	}
+	{
+		// 2-FSK NB: 0x2DD4 sync + 5 zero bytes
+		ism_sym_t syms[ISM_MAX_SYMS];
+		uint8_t pkt[9] = { 0xAA, 0xAA, 0x2D, 0xD4, 0, 0, 0, 0, 0 };
+		uint16_t bit_us = 208;
+		int n = 0;
+		uint8_t cur_lvl = 2;
+		uint16_t run = 0;
+		for (int i = 0; i < 72; i++) {
+			uint8_t bit = (pkt[i >> 3] >> (7 - (i & 7))) & 1u;
+			if (bit == cur_lvl && run < 64) run++;
+			else {
+				if (cur_lvl != 2) syms[n++] = (ism_sym_t){ (uint16_t)(run * bit_us), cur_lvl };
+				cur_lvl = bit; run = 1;
+			}
+		}
+		if (run) syms[n++] = (ism_sym_t){ (uint16_t)(run * bit_us), cur_lvl };
+		syms_to_pulses(syms, n, 1, 0, &pd);
+		assert(ism433_decode_pulses(&pd, ISM_DEC_FSK_NB, 0xFFu, 4800, -105, &res) == 0);
+	}
+}
+
+static uint32_t test_rng = 0x12345678u;
+static int32_t next_noise(int amp)
+{
+	test_rng = test_rng * 1664525u + 1013904223u;
+	int32_t v = (int32_t)((test_rng >> 16) % (uint32_t)(2 * amp + 1)) - amp;
+	return v;
+}
+
+static void feed_ism_rssi_noise(uint32_t ms, uint16_t floor_raw, int amp, uint32_t poll_us)
+{
+	uint32_t n = (ms * 1000u) / poll_us;
+	uint32_t acc_us = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		int32_t v = (int32_t)floor_raw + next_noise(amp);
+		if (v < 0) v = 0;
+		if (v > 511) v = 511;
+		ism433_rx_rssi_sample((uint16_t)v, poll_us);
+		acc_us += poll_us;
+		if (acc_us >= 10000u) { acc_us -= 10000u; ism433_tick(10); }
+	}
+	ism433_tick(20);
+}
+
+static void feed_ism_syms_rssi(const ism_sym_t *syms, int n_syms, int reps, uint16_t floor_raw, uint16_t peak_raw, uint32_t poll_us)
+{
+	feed_ism_rssi_noise(20, floor_raw, 2, poll_us);
+	int32_t rem_us = 0;
+	uint32_t acc_us = 0;
+	for (int rep = 0; rep < reps; rep++) {
+		for (int s = 0; s < n_syms; s++) {
+			int32_t dur = (int32_t)syms[s].duration_us + rem_us;
+			uint16_t base = syms[s].level ? peak_raw : floor_raw;
+			while (dur >= (int32_t)poll_us) {
+				int32_t v = (int32_t)base + next_noise(2);
+				if (v < 0) v = 0;
+				if (v > 511) v = 511;
+				ism433_rx_rssi_sample((uint16_t)v, poll_us);
+				acc_us += poll_us;
+				if (acc_us >= 10000u) { acc_us -= 10000u; ism433_tick(10); }
+				dur -= (int32_t)poll_us;
+			}
+			rem_us = dur;
+		}
+	}
+	feed_ism_rssi_noise(25, floor_raw, 2, poll_us);
+}
+
+static void test_rssi_protocols_for_section(char sec, uint16_t floor_raw, uint16_t peak_raw)
+{
+	ism_sym_t syms[ISM_MAX_SYMS];
+	test_rf_section = sec;
+	ism_cfg.ook_thr_mode = 0;
+	ism433_enter(0);
+	ism433_clear_history();
+
+	// Noise-floor rejection: 200 ms of +/- 4 raw (+/- 2 dB) must produce 0 pulses / 0 packets
+	feed_ism_rssi_noise(200, floor_raw, 4, 80);
+	assert(ism_st.rx_pulses == 0);
+	assert(ism_st.rx_packets == 0);
+	assert(ism_st.hist_n == 0);
+
+	// 1. Nexus
+	{
+		uint8_t raw[5] = { 0x42, 0x80, 0xE1, 0xF3, 0x20 };
+		int n = ism433_encode_frame(ISM_DEC_NEXUS, raw, 36, 1000, syms, ISM_MAX_SYMS);
+		test_now_ms += 3000;
+		feed_ism_syms_rssi(syms, n, 3, floor_raw, peak_raw, 80);
+		assert(ism_st.hist[0].dec_id == ISM_DEC_NEXUS);
+		assert(ism_st.hist[0].id == 0x42);
+		assert(ism_st.hist[0].temp_c_x10 == 225);
+		assert(ism_st.hist[0].humidity == 50);
+	}
+	// 2. Oregon v2.1
+	{
+		uint8_t raw[9] = { 0x1D, 0x20, 0x10, 0xA4, 0x05, 0x22, 0x00, 0x50, 0x00 };
+		int n = ism433_encode_frame(ISM_DEC_OREGON_V21, raw, 72, 1024, syms, ISM_MAX_SYMS);
+		test_now_ms += 3000;
+		feed_ism_syms_rssi(syms, n, 2, floor_raw, peak_raw, 80);
+		assert(ism_st.hist[0].dec_id == ISM_DEC_OREGON_V21);
+		assert(ism_st.hist[0].temp_c_x10 == 225);
+		assert(ism_st.hist[0].humidity == 50);
+	}
+	// 3. Acurite 606TX
+	{
+		uint8_t raw[4] = { 0xA5, 0x80, 0xE1, 0x00 };
+		int n = ism433_encode_frame(ISM_DEC_ACURITE_606TX, raw, 32, 2500, syms, ISM_MAX_SYMS);
+		test_now_ms += 3000;
+		feed_ism_syms_rssi(syms, n, 2, floor_raw, peak_raw, 80);
+		assert(ism_st.hist[0].dec_id == ISM_DEC_ACURITE_606TX);
+		assert(ism_st.hist[0].id == 0xA5);
+		assert(ism_st.hist[0].temp_c_x10 == 225);
+	}
+	// 4. Acurite 592TXR (200/400 us pulses!)
+	{
+		uint8_t raw[7] = { 0x01, 0x23, 0x40, 50, 9, 73, 0 };
+		int n = ism433_encode_frame(ISM_DEC_ACURITE_592TXR, raw, 56, 2500, syms, ISM_MAX_SYMS);
+		test_now_ms += 3000;
+		feed_ism_syms_rssi(syms, n, 2, floor_raw, peak_raw, 80);
+		assert(ism_st.hist[0].dec_id == ISM_DEC_ACURITE_592TXR);
+		assert(ism_st.hist[0].id == 0x0123);
+	}
+	// 5. LaCrosse TX141 (208/417 us pulses!)
+	{
+		uint8_t raw[5] = { 0x55, 0x02, 0xD5, 55, 0 };
+		int n = ism433_encode_frame(ISM_DEC_LACROSSE_TX141, raw, 40, 2400, syms, ISM_MAX_SYMS);
+		test_now_ms += 3000;
+		feed_ism_syms_rssi(syms, n, 2, floor_raw, peak_raw, 80);
+		assert(ism_st.hist[0].dec_id == ISM_DEC_LACROSSE_TX141);
+		assert(ism_st.hist[0].id == 0x55);
+	}
+	// 6. EV1527
+	{
+		uint8_t raw[3] = { 0xA5, 0x5A, 0x01 };
+		int n = ism433_encode_frame(ISM_DEC_EV1527, raw, 24, 1500, syms, ISM_MAX_SYMS);
+		test_now_ms += 3000;
+		feed_ism_syms_rssi(syms, n, 3, floor_raw, peak_raw, 80);
+		assert(ism_st.hist[0].dec_id == ISM_DEC_EV1527);
+		assert(ism_st.hist[0].id == 0xA55A0u);
+	}
+	// 7. Prologue
+	{
+		uint8_t raw[5] = { 0x95, 0x28, 0x0E, 0x13, 0x20 };
+		int n = ism433_encode_frame(ISM_DEC_PROLOGUE, raw, 36, 1000, syms, ISM_MAX_SYMS);
+		test_now_ms += 3000;
+		feed_ism_syms_rssi(syms, n, 3, floor_raw, peak_raw, 80);
+		assert(ism_st.hist[0].dec_id == ISM_DEC_PROLOGUE);
+		assert(ism_st.hist[0].id == 0x52);
+	}
+	// 8. Stale short-glitch purge before a valid Nexus burst
+	{
+		for (int g = 0; g < 5; g++) {
+			for (int k = 0; k < 4; k++) ism433_rx_rssi_sample(peak_raw, 80);
+			for (int k = 0; k < 4; k++) ism433_rx_rssi_sample(floor_raw, 80);
+		}
+		feed_ism_rssi_noise(20, floor_raw, 2, 80);
+		uint8_t raw[5] = { 0x77, 0x80, 0xE1, 0xF3, 0x20 };
+		int n = ism433_encode_frame(ISM_DEC_NEXUS, raw, 36, 1000, syms, ISM_MAX_SYMS);
+		test_now_ms += 3000;
+		feed_ism_syms_rssi(syms, n, 3, floor_raw, peak_raw, 80);
+		assert(ism_st.hist[0].dec_id == ISM_DEC_NEXUS);
+		assert(ism_st.hist[0].id == 0x77);
+	}
+
+	ism433_leave();
+}
+
+static void test_ism433_rssi_e2e(void)
+{
+	test_rssi_protocols_for_section('A', 96, 160);
+	test_rssi_protocols_for_section('B', 168, 240);
+
+	// Fixed threshold (-85 dBm) on Section B: raw threshold = (-85 + 160 + 36) * 2 = 222
+	ism_sym_t syms[ISM_MAX_SYMS];
+	test_rf_section = 'B';
+	ism_cfg.ook_thr_mode = 1;
+	ism433_enter(1); // Nexus
+	ism433_clear_history();
+
+	// Noise floor (168 +/- 4) must produce 0 pulses / 0 packets
+	feed_ism_rssi_noise(200, 168, 4, 80);
+	assert(ism_st.rx_pulses == 0 && ism_st.rx_packets == 0 && ism_st.hist_n == 0);
+
+	// Weak signal below -85 dBm (peak 200 = -96 dBm) must stay silent
+	{
+		uint8_t raw[5] = { 0x42, 0x80, 0xE1, 0xF3, 0x20 };
+		int n = ism433_encode_frame(ISM_DEC_NEXUS, raw, 36, 1000, syms, ISM_MAX_SYMS);
+		test_now_ms += 3000;
+		feed_ism_syms_rssi(syms, n, 3, 168, 200, 80);
+		assert(ism_st.hist_n == 0);
+	}
+
+	// Strong signal above -85 dBm (peak 240 = -76 dBm) must decode
+	{
+		uint8_t raw[5] = { 0x42, 0x80, 0xE1, 0xF3, 0x20 };
+		int n = ism433_encode_frame(ISM_DEC_NEXUS, raw, 36, 1000, syms, ISM_MAX_SYMS);
+		test_now_ms += 3000;
+		feed_ism_syms_rssi(syms, n, 3, 168, 240, 80);
+		assert(ism_st.hist_n == 1 && ism_st.hist[0].dec_id == ISM_DEC_NEXUS && ism_st.hist[0].id == 0x42);
+	}
+
+	ism_cfg.ook_thr_mode = 0;
+	test_rf_section = 'A';
+	ism433_leave();
+}
+
+static void test_ism433_fsk_noise_and_24k(void)
+{
+	ism433_enter(8); // 2-FSK 4k8
+	ism433_clear_history();
+
+	// 500 ms of alternating pseudo-random FM discriminator noise (+/- 8000) -> 0 packets, 0 decodes
+	int16_t blk[80];
+	for (int chunk = 0; chunk < 50; chunk++) {
+		for (int i = 0; i < 80; i++) {
+			int32_t sign = (i & 1) ? 1 : -1;
+			blk[i] = (int16_t)(sign * (4000 + (next_noise(4000))));
+		}
+		ism433_rx_samples(blk, 80);
+		ism433_tick(10);
+	}
+	assert(ism_st.rx_packets == 0);
+	assert(ism_st.hist_n == 0);
+
+	// Follow immediately with a valid 4800 bps 2-FSK frame
+	ism_sym_t syms[ISM_MAX_SYMS];
+	uint8_t raw[4] = { 0x42, 0x80, 0xE1, 50 };
+	int n = ism433_encode_frame(ISM_DEC_FSK_NB, raw, 32, 4800, syms, ISM_MAX_SYMS);
+	test_now_ms += 3000;
+	feed_ism_syms_pcm(syms, n, 1, 1);
+	assert(ism_st.hist_n == 1);
+	assert(ism_st.hist[0].dec_id == ISM_DEC_FSK_NB);
+	assert(ism_st.hist[0].id == 0x42);
+	assert(ism_st.hist[0].temp_c_x10 == 225);
+
+	ism433_leave();
 }
 
 int main(void)
@@ -364,6 +652,8 @@ int main(void)
 	test_ism433_pcm_e2e();
 	test_ism_history_ring();
 	test_ism_audit_regressions();
-	printf("ism433_test: all 433 ISM unit + 8kHz PCM E2E tests passed!\n");
+	test_ism433_rssi_e2e();
+	test_ism433_fsk_noise_and_24k();
+	printf("ism433_test: all 433 ISM unit + 8kHz PCM + 80us RSSI + 24kHz FSK tests passed!\n");
 	return 0;
 }

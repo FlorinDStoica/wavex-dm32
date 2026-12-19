@@ -71,6 +71,43 @@ static uint16_t fd_rd(uint8_t r)
 	irq_restore(psr);
 	return v;
 }
+static inline void fd_delay_fast(void)
+{
+	uint32_t t0 = board_ticks();
+	while (board_ticks() - t0 < 22u) {}	// ~262 ns at 84 MHz (~1.6 MHz SCLK; FD6818/BK4819 max >= 5 MHz)
+}
+static void bits_out_fast(uint32_t v, int n)
+{
+	pin_out(PIN_FD_DATA, 0);
+	while (n--) {
+		clk(0);
+		pin_set(PIN_FD_DATA, (v >> n) & 1);
+		fd_delay_fast();
+		clk(1);
+		fd_delay_fast();
+	}
+}
+static uint16_t fd_rd_fast(uint8_t r)
+{
+	uint32_t psr = irq_off();
+	pin_set(PIN_FD_CS, 0);
+	bits_out_fast((r & 0x7Fu) | 0x80u, 8);
+	clk(0);
+	pin_input(PIN_FD_DATA);
+	fd_delay_fast();
+	fd_delay_fast();
+	uint16_t v = 0;
+	for (int i = 0; i < 16; i++) {
+		clk(0); fd_delay_fast();
+		clk(1);
+		v = (uint16_t)((v << 1) | (pin_get(PIN_FD_DATA) ? 1 : 0));
+		fd_delay_fast();
+	}
+	clk(0);
+	pin_set(PIN_FD_CS, 1);
+	irq_restore(psr);
+	return v;
+}
 static void fd_table(const rv_t *t, int n) { for (int i = 0; i < n; i++) fd_wr(t[i].r, t[i].v); }
 #define N(t) ((int)(sizeof t / sizeof t[0]))
 
@@ -915,6 +952,12 @@ void rf_ism_rx(uint32_t hz, int is_fsk, int wide_25k)
 	fd_wr(0x2B, 0x0700);
 	fd_wr(0x7E, 0xB03F);
 	fd_wr(0x3F, 0x0000);
+	if (section == 'B') {
+		fd_wr(0x28, 0x0A40);
+		fd_wr(0x2E, 0x8608);
+		fd_wr(0x2F, 0x1890);
+		fd_wr(0x73, B_AFC_OFF);
+	}
 	if (!is_fsk) {
 		fd_wr(0x47, 0x6740);
 		fd_wr(0x13, 0x03FF);
@@ -924,7 +967,6 @@ void rf_ism_rx(uint32_t hz, int is_fsk, int wide_25k)
 		fd_wr(0x4A, ism_saved_4a);
 		fd_wr(0x47, 0x6943);
 		fd_wr(0x48, 0xB2FD);
-		fd_wr(0x73, B_AFC_OFF);
 	} else {
 		fd_wr(0x13, 0x037E);
 		fd_wr(0x4A, ism_saved_4a);
@@ -967,13 +1009,27 @@ void rf_ism_stop(void)
 uint16_t rf_ism_rssi_raw(void)
 {
 	if (section == '-') return 0;
-	return fd_rd(0x67) & 0x1FFu;
+	return fd_rd_fast(0x67) & 0x1FFu;
+}
+
+int rf_ism_raw_to_dbm(uint16_t raw)
+{
+	if (section == '-') return -160;
+	return (int)((raw & 0x1FFu) >> 1) - 160 - (section == 'B' ? RSSI_B_DB : 0);
+}
+
+uint16_t rf_ism_dbm_to_raw(int dbm)
+{
+	int v = (dbm + 160 + (section == 'B' ? RSSI_B_DB : 0)) * 2;
+	if (v < 0) v = 0;
+	if (v > 511) v = 511;
+	return (uint16_t)v;
 }
 
 int rf_ism_rssi_dbm(void)
 {
 	if (section == '-') return -160;
-	return (int)(rf_ism_rssi_raw() >> 1) - 160 - (section == 'B' ? RSSI_B_DB : 0);
+	return rf_ism_raw_to_dbm(rf_ism_rssi_raw());
 }
 
 int rf_ism_tx_begin(uint32_t hz, int is_fsk, int power, uint16_t dev_hz)

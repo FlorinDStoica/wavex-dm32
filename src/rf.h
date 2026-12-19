@@ -97,3 +97,5 @@ void rf_ism_tx_fsk(int high);
 void rf_ism_tx_end(void);
 int  rf_ism_rssi_dbm(void);
 uint16_t rf_ism_rssi_raw(void);
+int      rf_ism_raw_to_dbm(uint16_t raw);
+uint16_t rf_ism_dbm_to_raw(int dbm);

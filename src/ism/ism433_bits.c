@@ -107,7 +107,7 @@ int ism_slice_pwm(const ism_pulse_data_t *p, uint16_t short_us, uint16_t long_us
 int ism_slice_mc_zerobit(const ism_pulse_data_t *p, uint16_t short_us, uint16_t reset_us, ism_bitbuf_t *out)
 {
 	ism_bitbuf_clear(out);
-	uint16_t tol = (uint16_t)((uint32_t)short_us * 35u / 100u);
+	uint16_t tol = (uint16_t)((uint32_t)short_us * 42u / 100u);
 	uint16_t s_lo = (uint16_t)(short_us - tol), s_hi = (uint16_t)(short_us + tol);
 	uint16_t l_lo = (uint16_t)(2u * short_us - tol), l_hi = (uint16_t)(2u * short_us + tol);
 	uint32_t time_since_last = 0;
