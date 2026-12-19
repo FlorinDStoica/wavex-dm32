@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// WaveX DM-32: narrowband 433.92 MHz ISM433 decoders (<= 25 kHz BW) and inverse TX encoders.
+// WaveX DM-32: narrowband 433.92 MHz ISM433 decoders (<= 25 kHz BW) and baseband encoders for RX simulator/test waveform synthesis.
 #include "ism433.h"
 #include "ism433_bits.h"
 #include "../mini.h"
@@ -54,7 +54,7 @@ static int dec_nexus(const ism_pulse_data_t *p, int16_t rssi, ism_bitbuf_t *bb, 
 
 static int enc_nexus(const uint8_t *raw, uint8_t bits, ism_sym_t *syms, int max_syms)
 {
-	if (bits < 36 || max_syms < 74) return 0;
+	if (!raw || bits < 36 || max_syms < 74) return 0;
 	int n = 0;
 	for (uint8_t i = 0; i < 36; i++) {
 		uint8_t bit = (raw[i >> 3] >> (7 - (i & 7))) & 1u;
@@ -105,6 +105,7 @@ static int dec_oregon_v21(const ism_pulse_data_t *p, int16_t rssi, ism_bitbuf_t 
 			for (int k = 0; k < 4; k++) {
 				int p0 = sync_pos + (n * 4 + k) * 2;
 				int p1 = p0 + 1;
+				if (p1 >= (int)nbits || (p1 >> 3) >= ISM_MAX_BYTES) { valid_pairs = 0; break; }
 				uint8_t b0 = (uint8_t)(((row[p0 >> 3] >> (7 - (p0 & 7))) & 1u) ^ inv);
 				uint8_t b1 = (uint8_t)(((row[p1 >> 3] >> (7 - (p1 & 7))) & 1u) ^ inv);
 				if (b0 == b1) { valid_pairs = 0; break; }
@@ -159,8 +160,9 @@ static int mc_emit_bit(ism_sym_t *syms, int n, int max_syms, uint8_t bit, uint16
 
 static int enc_oregon_v21(const uint8_t *raw, uint8_t bits, ism_sym_t *syms, int max_syms)
 {
-	if (bits < 64 || max_syms < 360) return 0;
+	if (!raw || bits < 72 || max_syms < 360) return 0;
 	uint8_t msg[10];
+	memset(msg, 0, sizeof(msg));
 	memcpy(msg, raw, 9);
 	uint8_t sum = 0;
 	for (int n = 0; n < 16; n++) sum = (uint8_t)(sum + os_get_nibble(msg, (unsigned)n));
@@ -212,7 +214,7 @@ static int dec_acurite_606tx(const ism_pulse_data_t *p, int16_t rssi, ism_bitbuf
 
 static int enc_acurite_606tx(const uint8_t *raw, uint8_t bits, ism_sym_t *syms, int max_syms)
 {
-	if (bits < 24 || max_syms < 66) return 0;
+	if (!raw || bits < 24 || max_syms < 66) return 0;
 	uint8_t b[4];
 	memcpy(b, raw, 3);
 	b[3] = ism_lfsr_digest8(b, 3, 0x98, 0xF1);
@@ -264,7 +266,7 @@ static int dec_acurite_592txr(const ism_pulse_data_t *p, int16_t rssi, ism_bitbu
 
 static int enc_acurite_592txr(const uint8_t *raw, uint8_t bits, ism_sym_t *syms, int max_syms)
 {
-	if (bits < 48 || max_syms < 122) return 0;
+	if (!raw || bits < 48 || max_syms < 122) return 0;
 	uint8_t b[7];
 	memcpy(b, raw, 6);
 	for (int i = 2; i <= 5; i++) {
@@ -314,7 +316,7 @@ static int dec_lacrosse_tx141(const ism_pulse_data_t *p, int16_t rssi, ism_bitbu
 
 static int enc_lacrosse_tx141(const uint8_t *raw, uint8_t bits, ism_sym_t *syms, int max_syms)
 {
-	if (bits < 32 || max_syms < 90) return 0;
+	if (!raw || bits < 32 || max_syms < 90) return 0;
 	uint8_t b[5];
 	memcpy(b, raw, 4);
 	b[4] = ism_lfsr_digest8(b, 4, 0x31, 0xF4);
@@ -336,11 +338,13 @@ static int enc_lacrosse_tx141(const uint8_t *raw, uint8_t bits, ism_sym_t *syms,
 // ---- 6. EV1527 / PT2262 Remote (generic_remote.c): 24-bit adaptive 1:3 PWM ----
 static int dec_ev1527(const ism_pulse_data_t *p, int16_t rssi, ism_bitbuf_t *bb, ism_result_t *out)
 {
-	if (p->num_pulses < 48) return 0;
+	uint16_t np = p->num_pulses;
+	if (np > ISM_MAX_PULSES) np = ISM_MAX_PULSES;
+	if (np < 48) return 0;
 	// Robust short pulse width T estimation (20th percentile, ignores single noise glitches)
 	uint16_t samp[64];
 	int ns = 0;
-	for (uint16_t i = 0; i < p->num_pulses && ns < 64; i++) {
+	for (uint16_t i = 0; i < np && ns < 64; i++) {
 		uint16_t w = p->pulse[i];
 		if (w >= 150u && w <= 700u) {
 			int j = ns++;
@@ -354,7 +358,7 @@ static int dec_ev1527(const ism_pulse_data_t *p, int16_t rssi, ism_bitbuf_t *bb,
 
 	// Verify at least 4 long pulses exist in ~1:3 ratio
 	int n_long = 0;
-	for (uint16_t i = 0; i < p->num_pulses; i++) {
+	for (uint16_t i = 0; i < np; i++) {
 		uint16_t w = p->pulse[i];
 		if (w >= (uint16_t)(t_short * 2u) && w <= (uint16_t)(t_short * 5u)) n_long++;
 	}
@@ -379,7 +383,7 @@ static int dec_ev1527(const ism_pulse_data_t *p, int16_t rssi, ism_bitbuf_t *bb,
 
 static int enc_ev1527(const uint8_t *raw, uint8_t bits, ism_sym_t *syms, int max_syms)
 {
-	if (bits < 24 || max_syms < 50) return 0;
+	if (!raw || bits < 24 || max_syms < 50) return 0;
 	int n = 0;
 	for (int i = 0; i < 24; i++) {
 		uint8_t bit = (raw[i >> 3] >> (7 - (i & 7))) & 1u;
@@ -431,9 +435,11 @@ static int dec_fsk_nb(const ism_pulse_data_t *p, uint16_t baud_bps, int16_t rssi
 	uint16_t bit_us = (uint16_t)(1000000u / baud_bps);
 	if (!bit_us) return 0;
 
+	uint16_t np = p->num_pulses;
+	if (np > ISM_MAX_PULSES) np = ISM_MAX_PULSES;
 	uint64_t sr = 0;
 	int seen = 0, found = 0;
-	for (uint16_t i = 0; i < p->num_pulses && !found; i++) {
+	for (uint16_t i = 0; i < np && !found; i++) {
 		uint32_t m_bits = ((uint32_t)p->pulse[i] + bit_us / 2u) / bit_us;
 		if (m_bits == 0) m_bits = 1;
 		if (m_bits > 64) m_bits = 64;
@@ -455,7 +461,7 @@ static int dec_fsk_nb(const ism_pulse_data_t *p, uint16_t baud_bps, int16_t rssi
 
 static int enc_fsk_nb(const uint8_t *raw, uint8_t bits, uint16_t baud_bps, ism_sym_t *syms, int max_syms)
 {
-	if (bits < 32 || max_syms < 100) return 0;
+	if (!raw || bits < 32 || max_syms < 100) return 0;
 	if (!baud_bps) baud_bps = 4800;
 	uint16_t bit_us = (uint16_t)(1000000u / baud_bps);
 
@@ -475,14 +481,18 @@ static int enc_fsk_nb(const uint8_t *raw, uint8_t bits, uint16_t baud_bps, ism_s
 		} else {
 			if (cur_lvl != 2) {
 				if (n >= max_syms) return n;
-				syms[n++] = (ism_sym_t){ (uint16_t)(run * bit_us), cur_lvl };
+				uint32_t d = (uint32_t)run * bit_us;
+				if (d > 65000u) d = 65000u;
+				syms[n++] = (ism_sym_t){ (uint16_t)d, cur_lvl };
 			}
 			cur_lvl = bit;
 			run = 1;
 		}
 	}
 	if (run && n < max_syms) {
-		syms[n++] = (ism_sym_t){ (uint16_t)(run * bit_us), cur_lvl };
+		uint32_t d = (uint32_t)run * bit_us;
+		if (d > 65000u) d = 65000u;
+		syms[n++] = (ism_sym_t){ (uint16_t)d, cur_lvl };
 	}
 	return n;
 }
@@ -514,7 +524,7 @@ static int dec_prologue(const ism_pulse_data_t *p, int16_t rssi, ism_bitbuf_t *b
 
 static int enc_prologue(const uint8_t *raw, uint8_t bits, ism_sym_t *syms, int max_syms)
 {
-	if (bits < 36 || max_syms < 74) return 0;
+	if (!raw || bits < 36 || max_syms < 74) return 0;
 	int n = 0;
 	for (uint8_t i = 0; i < 36; i++) {
 		uint8_t bit = (raw[i >> 3] >> (7 - (i & 7))) & 1u;
@@ -548,11 +558,14 @@ int ism433_decode_raw_pulses_bb(const void *pulse_data, int16_t rssi_dbm, void *
 {
 	const ism_pulse_data_t *p = (const ism_pulse_data_t *)pulse_data;
 	ism_bitbuf_t *bb = (ism_bitbuf_t *)bitbuf;
-	if (!p || !bb || !out || p->num_pulses < 16) return 0;
+	if (!p || !bb || !out) return 0;
+	uint16_t np = p->num_pulses;
+	if (np > ISM_MAX_PULSES) np = ISM_MAX_PULSES;
+	if (np < 16) return 0;
 
 	uint16_t samp[64];
 	int ns = 0;
-	for (uint16_t i = 0; i < p->num_pulses && ns < 64; i++) {
+	for (uint16_t i = 0; i < np && ns < 64; i++) {
 		uint16_t w = p->pulse[i];
 		if (w >= 50u && w <= 10000u) {
 			int j = ns++;
@@ -564,7 +577,7 @@ int ism433_decode_raw_pulses_bb(const void *pulse_data, int16_t rssi_dbm, void *
 	uint16_t t_s = samp[ns / 4];
 	if (t_s < 100u) return 0;
 	int good_gaps = 0;
-	for (uint16_t i = 0; i < p->num_pulses; i++) {
+	for (uint16_t i = 0; i < np; i++) {
 		if (p->gap[i] >= 100u && p->gap[i] <= 10000u) good_gaps++;
 	}
 	if (good_gaps < 8) return 0;

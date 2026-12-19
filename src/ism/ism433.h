@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// WaveX DM-32: narrowband 433.92 MHz ism433 RX/TX subsystem (<= 25 kHz IF bandwidth).
+// WaveX DM-32: narrowband 433.92 MHz ISM433 RX subsystem (<= 25 kHz IF bandwidth).
 #pragma once
 #include <stdint.h>
 
 typedef enum {
 	ISM_MOD_OOK  = 0,	// On-Off Keying (AM envelope)
 	ISM_MOD_ASK  = 1,	// Amplitude Shift Keying (AM envelope)
-	ISM_MOD_2FSK = 2,	// Narrowband 2-FSK (dev <= 12 kHz, baud <= 19.2 kbps)
+	ISM_MOD_2FSK = 2,	// Narrowband 2-FSK (dev <= 12 kHz, baud <= 19.2 kbps; sim-only/limited on __csky__ 8 kHz PCM tap)
 } ism_mod_t;
 
 typedef enum {
@@ -23,14 +23,6 @@ typedef enum {
 	ISM_DEC_ALL            = 0xFF	// Try all enabled OOK decoders on 433.92 MHz
 } ism_dec_id_t;
 
-// Compact TX frame template for each channel profile
-typedef struct {
-	uint8_t  bytes[12];
-	uint8_t  bit_len;
-	uint8_t  repeats;	// default frame repeats (e.g., 4..6)
-	uint16_t gap_us;	// inter-frame quiet gap in us (e.g., 10000)
-} ism_tx_tpl_t;
-
 // Fixed narrowband channel profile (<= 25 kHz BW, no wide scan)
 typedef struct {
 	char         name[17];
@@ -40,7 +32,6 @@ typedef struct {
 	uint16_t     baud_bps;		// nominal bit rate (<= 19200 bps)
 	ism_dec_id_t decoder_id;	// primary decoder or ISM_DEC_ALL
 	uint8_t      fast_cap;		// 1: prefer Timer 3 high-rate capture (pulses < 250 us)
-	ism_tx_tpl_t tx_tpl;		// default TX test/demo frame template
 } ism_chan_t;
 
 // Compact decoded telemetry output (replaces ISM433 data_t)
@@ -66,7 +57,7 @@ typedef struct {
 	uint8_t  ts_valid;		// 1 if wall-clock time stamped by UI
 } ism_result_t;
 
-// TX modulator symbol: {duration_us, level}
+// Baseband symbol for RX test/sim waveform synthesis: {duration_us, level}
 typedef struct {
 	uint16_t duration_us;		// 50..65000 us
 	uint8_t  level;			// OOK: 0=off, 1=on; 2-FSK: 0=f-dev, 1=f+dev
@@ -80,8 +71,6 @@ typedef struct {
 
 typedef struct {
 	uint8_t  dec_mask;		// bit (dec_id - 1) enables each decoder (default 0xFF = all)
-	uint8_t  tx_repeats;		// 1..10 (default 4)
-	int8_t   tx_power;		// -1 = bench min (~100 mW), 0 = low (~1 W)
 	int16_t  freq_trim_hz;		// -5000..+5000 Hz manual fine-tune per channel
 	uint8_t  fast_cap_en;		// 0 = 8 kHz c7_tap + interp, 1 = Timer 3 fast RSSI/envelope
 	uint8_t  ook_thr_mode;		// 0 = Auto adaptive, 1 = Fixed (-85 dBm)
@@ -93,9 +82,6 @@ typedef struct {
 	uint8_t  active;
 	uint8_t  ch_idx;		// active index in ism_channels[]
 	uint32_t freq_hz;		// active tuned frequency (Hz)
-	uint8_t  tx_busy;		// 1 while Timer 3 TX modulator is running
-	uint8_t  tx_rep_cur;		// current repeat index during TX
-	uint8_t  tx_rep_tot;		// total repeats
 	uint32_t rx_pulses;		// total pulses captured since tune
 	uint32_t rx_packets;		// total frames delimited (> 10 ms gap)
 	uint32_t rx_decoded;		// total frames decoded with valid CRC/match
@@ -119,10 +105,13 @@ void ism433_set_freq(uint32_t hz);
 void ism433_rx_samples(const int16_t *pcm, int n);
 void ism433_rx_rssi_sample(uint16_t raw, uint32_t dt_us);
 void ism433_tick(uint32_t ms);
-int  ism433_tx_template(void);		// encode & TX active channel's tx_tpl
-int  ism433_tx_replay(int hist_idx);	// re-encode & TX hist[hist_idx]
-void ism433_tx_abort(void);
+int  ism433_uses_t3_fast_cap(void);
 void ism433_clear_history(void);
+
+#ifdef ISM_DEBUG_TRACE
+void ism433_trace_arm(int on);
+int  ism433_trace_copy(uint16_t *raw_out, uint16_t *dt_out, int max_n);
+#endif
 
 // Decoder & encoder entry points (src/ism/ism433_dec.c)
 int  ism433_decode_pulses(const void *pulse_data, ism_dec_id_t filter, uint8_t dec_mask, uint16_t baud_bps, int16_t rssi_dbm, ism_result_t *out);

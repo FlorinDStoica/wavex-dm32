@@ -4547,7 +4547,7 @@ void ui_ptt(int down)
 {
 	if (down) radio_wake();
 	if (screen == S_PIN && !pin_new) return;		// locked until the PIN
-	if (screen == S_APP && app_id == A_ISM433) { ism_ui_ptt(down); return; }
+	if (screen == S_APP && app_id == A_ISM433) { if (down) toast("ISM433 is RX only"); return; }
 	if (latch_on()) { if (!down) return; down = !rv.tx; }
 	if (down) {
 		if (fm_on) fm_toggle();		// broadcast FM pauses for a transmission

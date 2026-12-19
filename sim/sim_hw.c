@@ -131,8 +131,7 @@ const char *rf_tx_why(uint32_t hz, int digital)	// (as rf.c, for the sim)
 	return "TX synthesizer did not lock\nTry again (Radio check counts it)";
 }
 void rf_tx_off(void) { sim_tx = 0; }
-static int sim_ism_txing;
-int rf_transmitting(void) { return sim_tx || sim_ism_txing; }
+int rf_transmitting(void) { return sim_tx; }
 uint16_t rf_tx_drive(void) { return 0; }
 void c7_init(uint8_t c) {}
 void c7_mic_gain(uint8_t db) {}
@@ -189,10 +188,10 @@ static void sim_gen_ism_burst(void)
 	const ism_chan_t *ch = &ism_channels[ism_st.ch_idx];
 	ism_dec_id_t dec = ch->decoder_id;
 	uint8_t raw[12];
-	memcpy(raw, ch->tx_tpl.bytes, sizeof(raw));
-	uint8_t bits = ch->tx_tpl.bit_len;
+	memset(raw, 0, sizeof(raw));
+	uint8_t bits = 0;
 	uint16_t baud = ch->baud_bps;
-	int reps = ch->tx_tpl.repeats ? ch->tx_tpl.repeats : 3;
+	int reps = 3;
 	int is_fsk = (ch->mod_type == ISM_MOD_2FSK);
 
 	if (dec == ISM_DEC_ALL) {
@@ -200,22 +199,50 @@ static void sim_gen_ism_burst(void)
 			ISM_DEC_NEXUS, ISM_DEC_OREGON_V21, ISM_DEC_PROLOGUE, ISM_DEC_ACURITE_606TX, ISM_DEC_EV1527
 		};
 		dec = cyc[sim_burst_seq % 5u];
-		if (dec == ISM_DEC_NEXUS) {
-			uint8_t r[5] = { 0x42, 0x80, (uint8_t)(0xE1 + (sim_burst_seq & 3u)), 0xF3, 0x20 };
-			memcpy(raw, r, 5); bits = 36; baud = 1000; reps = 3;
-		} else if (dec == ISM_DEC_OREGON_V21) {
-			uint8_t r[9] = { 0x1D, 0x20, 0x10, 0xA4, 0x05, 0x22, 0x00, 0x50, 0x00 };
-			memcpy(raw, r, 9); bits = 72; baud = 1024; reps = 2;
-		} else if (dec == ISM_DEC_PROLOGUE) {
-			uint8_t r[5] = { 0x95, 0x28, 0x0E, 0x13, 0x20 };
-			memcpy(raw, r, 5); bits = 36; baud = 1000; reps = 3;
-		} else if (dec == ISM_DEC_ACURITE_606TX) {
-			uint8_t r[4] = { 0xA5, 0x80, 0xE1, 0x00 };
-			memcpy(raw, r, 4); bits = 32; baud = 2500; reps = 2;
-		} else {
-			uint8_t r[3] = { 0xA5, 0x5A, (uint8_t)(0x01 + (sim_burst_seq & 3u)) };
-			memcpy(raw, r, 3); bits = 24; baud = 1500; reps = 3;
-		}
+	}
+	switch (dec) {
+	case ISM_DEC_NEXUS: {
+		uint8_t r[5] = { 0x42, 0x80, (uint8_t)(0xE1 + (sim_burst_seq & 3u)), 0xF3, 0x20 };
+		memcpy(raw, r, 5); bits = 36; baud = 1000; reps = 3;
+		break;
+	}
+	case ISM_DEC_OREGON_V21: {
+		uint8_t r[9] = { 0x1D, 0x20, 0x10, 0xA4, 0x05, 0x22, 0x00, 0x50, 0x00 };
+		memcpy(raw, r, 9); bits = 72; baud = 1024; reps = 2;
+		break;
+	}
+	case ISM_DEC_ACURITE_606TX: {
+		uint8_t r[4] = { 0xA5, 0x80, 0xE1, 0x00 };
+		memcpy(raw, r, 4); bits = 32; baud = 2500; reps = 2;
+		break;
+	}
+	case ISM_DEC_ACURITE_592TXR: {
+		uint8_t r[7] = { 0x41, 0x23, 0x44, 0x32, 0x09, 0x49, 0x00 };
+		memcpy(raw, r, 7); bits = 56; baud = 2500; reps = 3;
+		break;
+	}
+	case ISM_DEC_LACROSSE_TX141: {
+		uint8_t r[5] = { 0x55, 0x02, 0xD5, 0x37, 0x00 };
+		memcpy(raw, r, 5); bits = 40; baud = 2400; reps = 3;
+		break;
+	}
+	case ISM_DEC_EV1527: {
+		uint8_t r[3] = { 0xA5, 0x5A, (uint8_t)(0x01 + (sim_burst_seq & 3u)) };
+		memcpy(raw, r, 3); bits = 24; baud = 1500; reps = 3;
+		break;
+	}
+	case ISM_DEC_PROLOGUE: {
+		uint8_t r[5] = { 0x95, 0x28, 0x0E, 0x13, 0x20 };
+		memcpy(raw, r, 5); bits = 36; baud = 1000; reps = 3;
+		break;
+	}
+	case ISM_DEC_FSK_NB: {
+		uint8_t r[4] = { 0x42, 0x80, 0xE1, 0x32 };
+		memcpy(raw, r, 4); bits = 32; reps = 3;
+		break;
+	}
+	default:
+		return;
 	}
 
 	ism_sym_t syms[ISM_MAX_SYMS];
@@ -271,7 +298,7 @@ void rf_ism_rx(uint32_t hz, int is_fsk, int wide_25k)
 	sim_pcm_pos = 0; sim_pcm_len = 0;
 	sim_wait_ticks = 100; // first simulated packet arrives 1.0 s after tuning
 }
-void rf_ism_stop(void) { sim_ism_txing = 0; sim_ism_rx_on = 0; sim_pcm_pos = 0; sim_pcm_len = 0; }
+void rf_ism_stop(void) { sim_ism_rx_on = 0; sim_pcm_pos = 0; sim_pcm_len = 0; }
 uint32_t board_ticks(void) { return 0; }
 uint32_t millis(void) { return 0; }	// 1.3.1 (ui_pc_note: the PC notes are drawn on the radio only)
 int sim_codec; int codec_ready(void) { return sim_codec; }
@@ -487,10 +514,6 @@ uint8_t cal_tx_center(void) { return 0x80; }
 uint16_t cal_rx_adjust(void) { return 0x80 + 384; }
 uint32_t port_frames_ok(void) { return 12; }
 uint32_t port_errors(void) { return 0; }
-int  rf_ism_tx_begin(uint32_t hz, int is_fsk, int power, uint16_t dev_hz) { (void)is_fsk; (void)power; (void)dev_hz; if (hz >= 400000000u && hz <= 406100000u) return 0; if (!tx_policy_ok(hz, 1)) return 0; sim_ism_txing = 1; return 1; }
-void rf_ism_tx_ook(int mark) { (void)mark; }
-void rf_ism_tx_fsk(int high) { (void)high; }
-void rf_ism_tx_end(void) { sim_ism_txing = 0; }
 int  rf_ism_rssi_dbm(void) { return fake(at); }
 uint16_t rf_ism_rssi_raw(void) { int d = fake(at); return (uint16_t)((d + 160) * 2); }
 int  rf_ism_raw_to_dbm(uint16_t raw) { return (int)((raw & 0x1FFu) >> 1) - 160; }

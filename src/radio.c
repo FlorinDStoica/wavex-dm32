@@ -802,7 +802,7 @@ static uint8_t ism_on, ism_fsk;
 static uint32_t ism_hz;
 static int t3_on, nxt_on, roam_on, hot_on;
 static void tune(void);		// a software-demodulated mode is on (2 NXDN)
-static void tap_stop(void) { trunk_on = 0; trunk_voice = 0; nxt_on = 0; if (tap_mode) { c7_tap(0); rf_dmr(0, 0); voice_stop(); tap_mode = 0; dsp_load = 0; } }
+static void tap_stop(void) { trunk_on = 0; trunk_voice = 0; nxt_on = 0; if (tap_mode) { c7_tap(0); c7_audio_flush(); rf_dmr(0, 0); voice_stop(); tap_mode = 0; dsp_load = 0; } }
 // P25 trunking (receive): the control channel is the VFO frequency when trunking starts; a grant that passes the
 // filter takes the receiver to its voice channel, and the end of the call (or 1.5 s of nothing) brings it back
 static uint32_t t3_tscc;
@@ -1051,9 +1051,17 @@ static void tune(void)
 		tap_stop();
 		if (dmr_active()) dmr_stop();
 		rf_ism_rx(hz, ism_fsk, 1);
+#if defined(__csky__)
+		if (!ism433_uses_t3_fast_cap()) {
+			c7_tap(1);
+			voice_init();
+			tap_mode = 13;
+		}
+#else
 		c7_tap(1);
 		voice_init();
 		tap_mode = 13;
+#endif
 		rf.hz = hz;
 		view();
 		return;
