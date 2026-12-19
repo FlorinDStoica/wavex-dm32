@@ -13,12 +13,13 @@ static int afsk_mark_8k(sonde_ws_t *ws)
 {
 	int32_t i1 = 0, q1 = 0, i2 = 0, q2 = 0;
 	for (int k = 0; k < 7; k++) {
-		int32_t x = ws->u.imet4.af_ring[(ws->u.imet4.af_wr - 7u + (uint8_t)k) & 15u];
+		int32_t x = ws->u.imet4.af_ring[(ws->u.imet4.af_wr - 7u + (uint8_t)k) & 15u] - ws->dc;
 		i1 += x * c1200[k]; q1 += x * s1200[k];
 		i2 += x * c2200[k]; q2 += x * s2200[k];
 	}
 	int64_t e1 = (int64_t)i1 * i1 + (int64_t)q1 * q1;
 	int64_t e2 = (int64_t)i2 * i2 + (int64_t)q2 * q2;
+	if (e1 + e2 < (int64_t)1000 * 1000 * 16384LL) return -1;
 	return e1 >= e2 ? 1 : 0;
 }
 
@@ -59,9 +60,15 @@ void sonde_imet4_push_8k(sonde_ws_t *ws, const int16_t *pcm, int n)
 {
 	// 8000 Hz / 1200 bps = 6.667 samples/bit -> Q8 step = 1707
 	for (int i = 0; i < n; i++) {
+		ws->dc += ((int32_t)pcm[i] - ws->dc) >> 9;
 		ws->u.imet4.af_ring[ws->u.imet4.af_wr & 15u] = pcm[i];
 		ws->u.imet4.af_wr++;
 		int mark = afsk_mark_8k(ws);
+		if (mark < 0) {
+			ws->u.imet4.uart_st = 0;
+			ws->u.imet4.prev_mark = 0;
+			continue;
+		}
 		int prev = ws->u.imet4.prev_mark;
 		ws->u.imet4.prev_mark = (uint8_t)mark;
 
@@ -191,27 +198,44 @@ void sonde_imet54_push(sonde_ws_t *ws)
 	if (ws->state == 0) {
 		ws->next_s = idx + 1u;
 		uint32_t hdr = 0;
+		int32_t abs_sum = 0;
 		for (int b = 0; b < 32; b++) {
 			int32_t v = sonde_sat(ws, idx - (uint32_t)((31 - b) * 5)) - ws->dc;
 			hdr = (hdr << 1) | (v >= 0 ? 1u : 0u);
+			abs_sum += (v < 0 ? -v : v);
 		}
-		if (hdr == 0xAAAA2424u || hdr == 0x5555DBDBu) {
+		if (abs_sum > 32 * 250 && (hdr == 0xAAAA2424u || hdr == 0x5555DBDBu)) {
 			ws->pol = (hdr == 0xAAAA2424u) ? 1 : -1;
 			ws->lvl = ws->dc;
 			ws->state = 1;
 			ws->frame[0] = 0x24u; ws->frame[1] = 0x24u;
 			memset(ws->frame + 2, 0, 62);
 			ws->bits = 16;
-			ws->next_s = idx + 5u;
+			ws->next_s = idx + 6u;
 			sonde_st.syncs++;
 		}
 	} else {
-		int32_t v = (sonde_sat(ws, idx) - ws->lvl) * ws->pol;
+		uint32_t c = idx - 1u;
+		int32_t v = (sonde_sat(ws, c) - ws->lvl) * ws->pol;
 		int bit = (v >= 0) ? 1 : 0;
 		int byte_i = ws->bits >> 3;
 		if (byte_i < 64 && bit) ws->frame[byte_i] |= (uint8_t)(0x80u >> (ws->bits & 7));
 		ws->bits++;
-		ws->next_s = idx + 5u;
+
+		int32_t v_prev = (sonde_sat(ws, c - 5u) - ws->lvl) * ws->pol;
+		if ((v >= 0) != (v_prev >= 0)) {
+			int32_t v_mid = (((sonde_sat(ws, c - 2u) + sonde_sat(ws, c - 3u)) >> 1) - ws->lvl) * ws->pol;
+			int32_t av = v < 0 ? -v : v;
+			int32_t am = v_mid < 0 ? -v_mid : v_mid;
+			if (am > av / 4) {
+				if ((v_mid >= 0) == (v >= 0)) ws->next_s += 4u;
+				else ws->next_s += 6u;
+			} else {
+				ws->next_s += 5u;
+			}
+		} else {
+			ws->next_s += 5u;
+		}
 		if (ws->bits >= 64 * 8) {
 			if (!ws->ready_type) {
 				memcpy(ws->ready_frame, ws->frame, 64);

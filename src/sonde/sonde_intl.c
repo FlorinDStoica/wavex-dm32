@@ -16,6 +16,7 @@ static void nb_fsk_push(sonde_ws_t *ws, uint32_t sps, int manchester, uint32_t s
 	if (ws->state == 0) {
 		ws->next_s = idx + 1u;
 		uint32_t hdr = 0;
+		int32_t abs_sum = 0;
 		for (int b = 0; b < sync_bits; b++) {
 			uint32_t p = idx - (uint32_t)((sync_bits - 1 - b) * (int)sps);
 			int32_t m = 0;
@@ -26,9 +27,11 @@ static void nb_fsk_push(sonde_ws_t *ws, uint32_t sps, int manchester, uint32_t s
 				m = sonde_sat(ws, p) - ws->dc;
 			}
 			hdr = (hdr << 1) | (m >= 0 ? 1u : 0u);
+			abs_sum += (m < 0 ? -m : m);
 		}
+		int32_t min_per_bit = manchester ? (int32_t)((sps / 2u) * 150u) : 250;
 		uint32_t inv_val = (~sync_val) & sync_mask;
-		if ((hdr & sync_mask) == sync_val || (hdr & sync_mask) == inv_val) {
+		if (abs_sum > sync_bits * min_per_bit && ((hdr & sync_mask) == sync_val || (hdr & sync_mask) == inv_val)) {
 			ws->pol = ((hdr & sync_mask) == sync_val) ? 1 : -1;
 			ws->lvl = ws->dc;
 			ws->state = 1;

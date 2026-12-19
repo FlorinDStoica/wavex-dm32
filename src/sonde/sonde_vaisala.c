@@ -168,19 +168,22 @@ int sonde_decode_rs41_frame(const uint8_t raw_frame[320], int16_t rssi_dbm, sond
 void sonde_rs92_push(sonde_ws_t *ws)
 {
 	uint32_t idx = ws->wr - 1u;
+	ws->dc += (sonde_sat(ws, idx) - ws->dc) >> 9;
 	if (idx < ws->next_s || ws->wr < 12u) return;
 
 	if (ws->state == 0) {
 		ws->next_s = idx + 1u;
 		if (ws->wr < 490u) return;
 		uint64_t hdr = 0;
+		int32_t abs_sum = 0;
 		for (int b = 0; b < 48; b++) {
 			uint32_t p = idx - (uint32_t)((47 - b) * 10);
 			int32_t m = 0;
 			for (uint32_t k = 0; k < 5u; k++) m += sonde_sat(ws, p - 9u + k) - sonde_sat(ws, p - 4u + k);
 			hdr = (hdr << 1) | (m >= 0 ? 1ULL : 0ULL);
+			abs_sum += (m < 0 ? -m : m);
 		}
-		if ((hdr & 0xFFFFFFFFFFFFULL) == 0x2A2A2A2A2A10ULL || (hdr & 0xFFFFFFFFFFFFULL) == 0xD5D5D5D5D5EFULL) {
+		if (abs_sum > 48 * 400 && ((hdr & 0xFFFFFFFFFFFFULL) == 0x2A2A2A2A2A10ULL || (hdr & 0xFFFFFFFFFFFFULL) == 0xD5D5D5D5D5EFULL)) {
 			ws->pol = ((hdr & 0xFFFFFFFFFFFFULL) == 0x2A2A2A2A2A10ULL) ? 1 : 0;
 			ws->state = 1;
 			memcpy(ws->frame, rs92_sync, 6);

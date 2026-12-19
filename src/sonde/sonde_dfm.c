@@ -38,6 +38,7 @@ static int dfm_hamming_dec(uint8_t cw, int *errs)
 void sonde_dfm_push(sonde_ws_t *ws)
 {
 	uint32_t idx = ws->wr - 1u;
+	ws->dc += (sonde_sat(ws, idx) - ws->dc) >> 9;
 	if (ws->wr < 12u) return;
 
 	if (ws->state == 0) {
@@ -52,7 +53,7 @@ void sonde_dfm_push(sonde_ws_t *ws)
 			hdr = (uint16_t)((hdr << 1) | (m >= 0 ? 1u : 0u));
 			score += (m < 0 ? -m : m);
 		}
-		if (hdr == 0x45CFu || hdr == 0xBA30u) {
+		if (score > 16 * 320 && (hdr == 0x45CFu || hdr == 0xBA30u)) {
 			if (!ws->cand || score > ws->best) {
 				ws->cand = 1;
 				ws->best = score;
@@ -168,6 +169,10 @@ static void dfm_format_id(uint32_t ser, uint8_t sub, char *id_out, char *sub_out
 
 static int dfm_decode_internal(const uint8_t frame[33], sonde_ws_t *ws, int16_t rssi_dbm, sonde_data_t *out)
 {
+	uint8_t or_all = 0, and_all = 0xFFu;
+	for (int i = 0; i < 33; i++) { or_all |= frame[i]; and_all &= frame[i]; }
+	if (or_all == 0 || and_all == 0xFFu) return 0;
+
 	uint8_t conf[7], dat1[13], dat2[13];
 	if (dfm_deinterleave_block(&frame[0], 7, conf) < 0) return 0;
 	if (dfm_deinterleave_block(&frame[7], 13, dat1) < 0) return 0;

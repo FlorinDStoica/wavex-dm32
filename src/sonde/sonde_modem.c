@@ -42,7 +42,7 @@ void sonde_modem_push(sonde_ws_t *ws)
 		}
 		int match_m10 = (sonde_st.type == SONDE_M10 && (hdr == 0x649F20u || hdr == 0x9B60DFu));
 		int match_m20 = (sonde_st.type == SONDE_M20 && ((hdr & 0xFFFF00u) == 0x452000u || (hdr & 0xFFFF00u) == 0xBADF00u));
-		if (match_m10 || match_m20) {
+		if (score > 24 * 300 && (match_m10 || match_m20)) {
 			if (!ws->cand || score > ws->best) {
 				ws->cand = match_m10 ? 1 : 2;
 				ws->best = score;

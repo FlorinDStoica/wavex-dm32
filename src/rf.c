@@ -912,6 +912,12 @@ void rf_nb_rx(uint32_t hz, int is_fsk, int wide_25k)
 	fd_wr(0x2B, 0x0700);
 	fd_wr(0x7E, 0xB03F);
 	fd_wr(0x3F, 0x0000);
+	if (section == 'B') {
+		fd_wr(0x28, 0x0A40);
+		fd_wr(0x2E, 0x8608);
+		fd_wr(0x2F, 0x1890);
+		fd_wr(0x73, B_AFC_OFF);
+	}
 	if (!is_fsk) {
 		fd_wr(0x47, 0x6740);
 		fd_wr(0x13, 0x03FF);
@@ -921,7 +927,6 @@ void rf_nb_rx(uint32_t hz, int is_fsk, int wide_25k)
 		fd_wr(0x4A, nb_saved_4a);
 		fd_wr(0x47, 0x6943);
 		fd_wr(0x48, 0xB2FD);
-		fd_wr(0x73, B_AFC_OFF);
 	} else {
 		fd_wr(0x13, 0x037E);
 		fd_wr(0x4A, nb_saved_4a);
