@@ -20,6 +20,8 @@
 #include "ssdv_app.h"
 #include "sweep_tools.h"
 #include "weather_view.h"
+#include "ism433_view.h"
+#include "sonde_view.h"
 
 static void fm_draw(void) { fm_draw_part(1); }
 static void radio_check_draw(void) { radiochk_draw(1); }
@@ -95,6 +97,8 @@ static const ui_app_view_t views[A_NONE] = {
 	[A_SSDV] = { ssdv_open, ssdv_key },
 	[A_WEATHER] = { weather_draw, weather_key },
 	[A_WXALERT] = { weather_alert_draw, 0 },
+	[A_SONDE] = { sonde_ui_draw_full, sonde_ui_key },
+	[A_ISM433] = { ism_ui_draw_full, ism_ui_key },
 };
 
 void ui_app_draw(ui_app_t app, ui_list_t *list)

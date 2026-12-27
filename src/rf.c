@@ -71,6 +71,43 @@ static uint16_t fd_rd(uint8_t r)
 	irq_restore(psr);
 	return v;
 }
+static inline void fd_delay_fast(void)
+{
+	uint32_t t0 = board_ticks();
+	while (board_ticks() - t0 < 28u) {}	// ~333 ns at 84 MHz (~1.3 MHz SCLK; safe for FD6818/FD6818B)
+}
+static void bits_out_fast(uint32_t v, int n)
+{
+	pin_out(PIN_FD_DATA, 0);
+	while (n--) {
+		clk(0);
+		pin_set(PIN_FD_DATA, (v >> n) & 1);
+		fd_delay_fast();
+		clk(1);
+		fd_delay_fast();
+	}
+}
+static uint16_t fd_rd_fast(uint8_t r)
+{
+	uint32_t psr = irq_off();
+	pin_set(PIN_FD_CS, 0);
+	bits_out_fast((r & 0x7Fu) | 0x80u, 8);
+	clk(0);
+	pin_input(PIN_FD_DATA);
+	fd_delay_fast();
+	fd_delay_fast();
+	uint16_t v = 0;
+	for (int i = 0; i < 16; i++) {
+		clk(0); fd_delay_fast();
+		clk(1);
+		v = (uint16_t)((v << 1) | (pin_get(PIN_FD_DATA) ? 1 : 0));
+		fd_delay_fast();
+	}
+	clk(0);
+	pin_set(PIN_FD_CS, 1);
+	irq_restore(psr);
+	return v;
+}
 static void fd_table(const rv_t *t, int n) { for (int i = 0; i < n; i++) fd_wr(t[i].r, t[i].v); }
 #define N(t) ((int)(sizeof t / sizeof t[0]))
 
@@ -604,9 +641,11 @@ int rf_sub_scan_read(uint16_t *v)	// 1 CTCSS (*v in 0.1 Hz), 2 DCS (*v: the word
 	if (!(h & 0x8000)) { *v = (uint16_t)((uint32_t)(h & 0x1FFF) * 4843u / 10000u); return 1; }
 	return 0;
 }
+static uint8_t  nb_active;
+static uint8_t  ism_active, ism_fsk, ism_wide;
 void rf_sub_peek(void)
 {
-	if (section == '-' || txing || napping || dmr_mode || cur_am || !(cur_tone || cur_dcs) || cur_tone == 0xFFFF) return;
+	if (section == '-' || txing || nb_active || ism_active || napping || dmr_mode || cur_am || !(cur_tone || cur_dcs) || cur_tone == 0xFFFF) return;
 	uint16_t c = fd_rd(0x0C);
 	if (SUB_FOUND(c)) sub_seen |= 1;
 	if (SUB_TAIL(c)) sub_seen |= 2;
@@ -918,4 +957,252 @@ int rf_counter_read(uint32_t *r0d, uint32_t *r0e)	// >0: the frequency in 10 Hz 
 	uint32_t v = ((uint32_t)(hi & 0x7FF) << 16) | lo;
 	fd_wr(0x32, 0x0244); fd_wr(0x32, 0x0245);	// start the next count
 	return v >= 1600000 && v <= 130000000 ? (int)v : 0;
+}
+
+// ---- Narrowband 400-406 MHz Radiosonde RX on FD6818 ----
+static uint16_t nb_saved_43, nb_saved_47, nb_saved_48, nb_saved_2b, nb_saved_7e, nb_saved_4a, nb_saved_3f, nb_saved_13;
+static uint16_t nb_saved_51, nb_saved_28, nb_saved_2e, nb_saved_2f, nb_saved_73, nb_saved_37;
+static uint8_t  nb_saved_am;
+void rf_ism_stop(void);
+
+void rf_nb_rx(uint32_t hz, int is_fsk, int wide_25k)
+{
+	if (section == '-' || !hz) return;
+	if (ism_active) rf_ism_stop();
+	if (napping) rf_sleep(0);
+	pa_safe();
+	if (open_now) { speaker(0); open_now = 0; rf.open = 0; }
+	if (!nb_active) {
+		nb_saved_51 = fd_rd(0x51);
+		nb_saved_43 = fd_rd(0x43);
+		nb_saved_47 = fd_rd(0x47);
+		nb_saved_48 = fd_rd(0x48);
+		nb_saved_2b = fd_rd(0x2B);
+		nb_saved_7e = fd_rd(0x7E);
+		nb_saved_4a = fd_rd(0x4A);
+		nb_saved_3f = fd_rd(0x3F);
+		nb_saved_13 = fd_rd(0x13);
+		if (section == 'B') {
+			nb_saved_28 = fd_rd(0x28);
+			nb_saved_2e = fd_rd(0x2E);
+			nb_saved_2f = fd_rd(0x2F);
+			nb_saved_73 = fd_rd(0x73);
+		}
+		if (section == 'A') nb_saved_37 = fd_rd(0x37);
+		nb_saved_am = rf.am;
+	}
+	pin_out(PIN_UHF_LNA, !atten && hz >= UHF_FROM);
+	pin_out(PIN_VHF_LNA, !atten && hz < UHF_FROM);
+	set_freq(hz);
+	fd_wr(0x51, 0x0000);
+	fd_wr(0x43, wide_25k ? 0x3028 : (section == 'B' ? 0x3048 : 0x4048));
+	fd_wr(0x2B, 0x0700);
+	fd_wr(0x7E, 0xB03F);
+	fd_wr(0x3F, 0x0000);
+	if (section == 'B') {
+		fd_wr(0x28, 0x0A40);
+		fd_wr(0x2E, 0x8608);
+		fd_wr(0x2F, 0x1890);
+		fd_wr(0x73, B_AFC_OFF);
+	}
+	if (!is_fsk) {
+		fd_wr(0x47, 0x6740);
+		fd_wr(0x13, 0x03FF);
+		fd_wr(0x4A, 0x5450);
+	} else if (section == 'B') {
+		fd_wr(0x13, 0x03DF);
+		fd_wr(0x4A, nb_saved_4a);
+		fd_wr(0x47, 0x6943);
+		fd_wr(0x48, 0xB2FD);
+	} else {
+		fd_wr(0x13, 0x037E);
+		fd_wr(0x4A, nb_saved_4a);
+		fd_wr(0x47, 0x0140);
+		fd_wr(0x48, 0xBBBF);
+	}
+	if (section == 'A') fd_wr(0x37, 0x1F0F);
+	state_rx();
+	pin_out(PIN_SPK_SRC, 0);
+	pin_out(PIN_AUDIO_SEL, 0);
+	nb_active = 1;
+	cur_hz = hz;
+	cur_tone = 0xFFFF; cur_dcs = 0;
+	rf.hz = hz;
+	rf.am = (uint8_t)(!is_fsk);
+}
+
+void rf_nb_stop(void)
+{
+	if (!nb_active) return;
+	fd_wr(0x51, nb_saved_51);
+	fd_wr(0x43, nb_saved_43);
+	fd_wr(0x47, nb_saved_47);
+	fd_wr(0x48, nb_saved_48);
+	fd_wr(0x2B, nb_saved_2b);
+	fd_wr(0x7E, nb_saved_7e);
+	fd_wr(0x4A, nb_saved_4a);
+	fd_wr(0x3F, nb_saved_3f);
+	fd_wr(0x13, nb_saved_13);
+	if (section == 'B') {
+		fd_wr(0x28, nb_saved_28);
+		fd_wr(0x2E, nb_saved_2e);
+		fd_wr(0x2F, nb_saved_2f);
+		fd_wr(0x73, nb_saved_73);
+	}
+	if (section == 'A') fd_wr(0x37, nb_saved_37);
+	if (fm_rx_db) fm_af();
+	rf.am = nb_saved_am;
+	nb_active = 0;
+	cur_tone = 0xFFFF;
+}
+
+uint16_t rf_nb_rssi_raw(void)
+{
+	if (section == '-') return 0;
+	return fd_rd(0x67) & 0x1FFu;
+}
+
+int rf_nb_rssi_dbm(void)
+{
+	if (section == '-') return -160;
+	return (int)(rf_nb_rssi_raw() >> 1) - 160 - (section == 'B' ? RSSI_B_DB : 0);
+}
+
+// ---- Narrowband 433.92 MHz ISM RX on FD6818 ----
+static uint32_t ism_rx_hz;
+static uint16_t ism_saved_43, ism_saved_47, ism_saved_48, ism_saved_2b, ism_saved_7e, ism_saved_4a, ism_saved_3f, ism_saved_13;
+static uint16_t ism_saved_51, ism_saved_28, ism_saved_2e, ism_saved_2f, ism_saved_73, ism_saved_37;
+static uint8_t  ism_saved_am;
+
+void rf_ism_rx(uint32_t hz, int is_fsk, int wide_25k)
+{
+	if (section == '-' || !hz) return;
+	if (nb_active) rf_nb_stop();
+	if (napping) rf_sleep(0);
+	pa_safe();
+	if (open_now) { speaker(0); open_now = 0; rf.open = 0; }
+	if (!ism_active) {
+		ism_saved_51 = fd_rd(0x51);
+		ism_saved_43 = fd_rd(0x43);
+		ism_saved_47 = fd_rd(0x47);
+		ism_saved_48 = fd_rd(0x48);
+		ism_saved_2b = fd_rd(0x2B);
+		ism_saved_7e = fd_rd(0x7E);
+		ism_saved_4a = fd_rd(0x4A);
+		ism_saved_3f = fd_rd(0x3F);
+		ism_saved_13 = fd_rd(0x13);
+		if (section == 'B') {
+			ism_saved_28 = fd_rd(0x28);
+			ism_saved_2e = fd_rd(0x2E);
+			ism_saved_2f = fd_rd(0x2F);
+			ism_saved_73 = fd_rd(0x73);
+		}
+		if (section == 'A') ism_saved_37 = fd_rd(0x37);
+		ism_saved_am = rf.am;
+	}
+	pin_out(PIN_UHF_LNA, !atten && hz >= UHF_FROM);
+	pin_out(PIN_VHF_LNA, !atten && hz < UHF_FROM);
+	set_freq(hz);
+	fd_wr(0x51, 0x0000);
+	// 25 kHz-class IF filter: on Section A (0x4819), 0x3628 keeps weak-signal BW at 3.0 kHz x2 (no bit 14);
+	// on Section B (FD6818B, 0x4829), MUST keep 0x3028 (setting bit 14 causes deafness, see rf_dmr()).
+	fd_wr(0x43, wide_25k ? (section == 'B' ? 0x3028 : 0x3628) : (section == 'B' ? 0x3048 : 0x4048));
+	fd_wr(0x2B, 0x0700);	// bypass 300 Hz HPF, 3 kHz LPF, and de-emphasis for flat OOK/FSK envelope
+	fd_wr(0x3F, 0x0000);
+	if (section == 'B') {
+		// 0x0B40 opens Section B's receive audio gate (needed for 0x47=0x6740 AM into HR_C7000;
+		// PIN_AMP=0 and PIN_SPK_SRC=0 keep the loudspeaker silent). 0x0A40 is only for 0x6943 bypass.
+		fd_wr(0x28, !is_fsk ? 0x0B40 : 0x0A40);
+		fd_wr(0x2E, 0x8608);
+		fd_wr(0x2F, 0x1890);
+		fd_wr(0x73, B_AFC_OFF);
+	}
+	if (!is_fsk) {
+		// Auto AGC ON (0x302E, matching a_fm/b_fm/Scope) so nearby 433 MHz signals do not clip the IF ADC
+		// or AM demodulator and 0x67 RSSI stays calibrated across the full dynamic range.
+		fd_wr(0x7E, 0x302E);
+		fd_wr(0x13, section == 'B' ? 0x03DF : 0x037E);
+		fd_wr(0x4A, 0x5450);
+	} else if (section == 'B') {
+		fd_wr(0x7E, 0xB03F);
+		fd_wr(0x13, 0x03DF);
+		fd_wr(0x4A, ism_saved_4a);
+	} else {
+		fd_wr(0x7E, 0xB03F);
+		fd_wr(0x13, 0x037E);
+		fd_wr(0x4A, ism_saved_4a);
+	}
+	if (section == 'A') fd_wr(0x37, 0x1F0F);
+	state_rx();
+	if (!is_fsk) {
+		fd_wr(0x47, 0x6740);	// AM envelope demodulator to AF_OUT
+		fd_wr(0x48, section == 'B' ? 0xB386 : 0xBBBF);
+	} else if (section == 'B') {
+		fd_wr(0x47, 0x6943);
+		fd_wr(0x48, 0xB2FD);
+	} else {
+		fd_wr(0x47, 0x0140);
+		fd_wr(0x48, 0xBBBF);
+	}
+	pin_out(PIN_SPK_SRC, 0);	// FD6818 AF_OUT -> HR_C7000 RX ADC (loudspeaker AMP stays OFF)
+	pin_out(PIN_AUDIO_SEL, 0);
+	ism_active = 1;
+	ism_fsk = (uint8_t)(is_fsk != 0);
+	ism_wide = (uint8_t)(wide_25k != 0);
+	ism_rx_hz = hz;
+	cur_hz = hz;
+	cur_tone = 0xFFFF; cur_dcs = 0;
+	rf.hz = hz;
+	rf.am = (uint8_t)(!is_fsk);
+}
+
+void rf_ism_stop(void)
+{
+	if (!ism_active) return;
+	fd_wr(0x51, ism_saved_51);
+	fd_wr(0x43, ism_saved_43);
+	fd_wr(0x47, ism_saved_47);
+	fd_wr(0x48, ism_saved_48);
+	fd_wr(0x2B, ism_saved_2b);
+	fd_wr(0x7E, ism_saved_7e);
+	fd_wr(0x4A, ism_saved_4a);
+	fd_wr(0x3F, ism_saved_3f);
+	fd_wr(0x13, ism_saved_13);
+	if (section == 'B') {
+		fd_wr(0x28, ism_saved_28);
+		fd_wr(0x2E, ism_saved_2e);
+		fd_wr(0x2F, ism_saved_2f);
+		fd_wr(0x73, ism_saved_73);
+	}
+	if (section == 'A') fd_wr(0x37, ism_saved_37);
+	if (fm_rx_db) fm_af();
+	rf.am = ism_saved_am;
+	ism_active = 0;
+	cur_tone = 0xFFFF;
+}
+
+uint16_t rf_ism_rssi_raw(void)
+{
+	if (section == '-') return 0;
+	return fd_rd_fast(0x67) & 0x1FFu;
+}
+
+int rf_ism_raw_to_dbm(uint16_t raw)
+{
+	if (section == '-') return -160;
+	return (int)((raw & 0x1FFu) >> 1) - 160 - (section == 'B' ? RSSI_B_DB : 0);
+}
+
+uint16_t rf_ism_dbm_to_raw(int dbm)
+{
+	int v = (dbm + 160 + (section == 'B' ? RSSI_B_DB : 0)) * 2;
+	if (v < 0) v = 0;
+	if (v > 511) v = 511;
+	return (uint16_t)v;
+}
+
+int rf_ism_rssi_dbm(void)
+{
+	if (section == '-') return -160;
+	return rf_ism_raw_to_dbm(rf_ism_rssi_raw());
 }

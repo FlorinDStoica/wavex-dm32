@@ -277,4 +277,6 @@ void radio_wx_alert_start(uint32_t hz);	// a SAME header for you: the alert, on 
 void radio_wx_quiet(uint32_t ms);	// a SAME header not for you: the 1050 Hz tone that follows it doesn't sound
 int radio_peek(uint32_t hz);		// a quick reading of another frequency and back (-200: not now, something is heard)
 void radio_wake(void);				// a key was pressed: no nap now
+void radio_sonde(int on, uint32_t hz, int wide_25k);
+void radio_ism433(int on, uint32_t hz, int is_fsk);
 int radio_dstar_dev(int step);		// 1.8 (#175): the D-STAR transmit deviation, Hz; step >= 0 goes to the next (kept)

@@ -4,6 +4,8 @@
 #include "mini.h"
 #include "ui.h"
 #include "weather_view.h"
+#include "ism433_view.h"
+#include "sonde_view.h"
 #include "app_views.h"
 #include "aprs_app.h"
 #include "monitors.h"
@@ -347,6 +349,8 @@ void ui_prepare_call_interrupt(void)
 	radio_decoders(0);
 	if (app_id == A_SCOPE || app_id == A_HUNT) scope_stop();
 	if (app_id == A_TEXT) radio_text_listen(0);
+	if (app_id == A_SONDE) sonde_ui_leave();
+	if (app_id == A_ISM433) ism_ui_leave();
 }
 
 
@@ -356,8 +360,13 @@ void open_app(ui_app_t id)
 	if (screen == S_APP && app_id == A_GW && id != A_GW) gw_leave();
 	if (screen == S_APP && app_id == A_SSDV && id != A_SSDV) ssdv_leave();
 	if (screen == S_APP && app_id == A_SSTV && id != A_SSTV) { radio_decoders(0); sstv_leave(); }	// (EA7JRS)
+	if (screen == S_APP && app_id == A_SONDE && id != A_SONDE) sonde_ui_leave();
+	if (screen == S_APP && app_id == A_ISM433 && id != A_ISM433) ism_ui_leave();
+	if ((id == A_SONDE || id == A_ISM433) && fm_playing()) fm_toggle();
 	screen = S_APP;
 	app_id = id;
+	if (id == A_SONDE) { sonde_ui_open(); return; }
+	if (id == A_ISM433) { ism_ui_open(); return; }
 	if (id == A_CHANNELS) channels_open(radio_zone());
 	if (id == A_ZONES) zones_open();
 	ysf_wx_list = 0; if (id == A_WIRESX) wiresx_open();	// (EA7JRS: its rooms' list shares the scope's waterfall)
@@ -400,6 +409,7 @@ static void sk2_action(void)		// Settings > SK2 key
 	case 4: open_app(A_CALL); return;
 	case 5: open_app(A_SMETER); return;
 	case 6: toast(radio_roam_now() ? "Looking for a repeater" : "Roaming: on a DMR repeater channel"); return;	// EA7JRS (#66)
+	case 7: open_app(A_SONDE); return;
 	default: fm_button(); return;
 	}
 }
@@ -413,6 +423,8 @@ void ui_leave_app(void)
 	if (app_id == A_HUNT) hunt_leave();
 	if (app_id == A_SCOPE) scope_stop();
 	if (app_id == A_TEXT) radio_text_listen(0);
+	if (app_id == A_SONDE) sonde_ui_leave();
+	if (app_id == A_ISM433) ism_ui_leave();
 	screen = S_APPS; apps_draw();
 }
 
@@ -445,6 +457,8 @@ static void app_key(int k)
 	if (k == K_BACK && app_id == A_PAGER && pager_back()) return;
 	if (app_id == A_SSTV && sstv_key(k)) return;	// typing its frequency
 	if (k == K_BACK && app_id == A_APRS && aprs_back_key()) return;
+	if (k == K_BACK && app_id == A_SONDE && sonde_ui_back()) return;
+	if (k == K_BACK && app_id == A_ISM433 && ism_ui_back()) return;
 	if (app_id == A_LIGHT) { gfx_clear(C_BG); backlight(1); if (light_home) { light_home = 0; screen = S_HOME; home_draw(); } else open_app(A_TOOLS); return; }	// any key: the light off (the white border too)
 	if (app_id == A_CLOCK && clock_confirm_key(k)) return;
 	if (k == K_BACK) {
@@ -563,6 +577,7 @@ void ui_ptt(int down)
 	if (pttb_hold) return;		// (PR #204) side B's key owns this transmission
 	if (down) radio_wake();
 	if (screen == S_PIN && pin_requires_unlock()) return;		// locked until the PIN
+	if (screen == S_APP && (app_id == A_SONDE || app_id == A_ISM433)) { if (down) toast("RX only"); return; }
 	if (latch_on()) { if (!down) return; down = !rv.tx; }
 	if (down) {
 		if (fm_playing()) fm_toggle();		// broadcast FM pauses for a transmission
@@ -779,6 +794,7 @@ void ui_knob(int dir)
 {
 	if (screen == S_APP && app_id == A_FM) ui_key(dir > 0 ? K_P2 : K_P1);
 	else if (screen == S_APP && app_id == A_SCOPE) ui_key(dir > 0 ? K_HASH : K_STAR);	// the scope's marker
+	else if (screen == S_APP && app_id == A_ISM433) ism_ui_knob(dir);
 	else ui_key(dir > 0 ? K_UP : K_DOWN);
 }
 
@@ -907,6 +923,8 @@ void ui_tick_activity(uint32_t ms)
 	  if (screen == S_APP && app_id == A_WAYPT) waypt_tick(ms);	// 1.7: the list's distances, the rose; second presses time out
 	  if (screen == S_APP && app_id == A_WIRESX) wiresx_tick(ms);	// (PR #120: the node's answers and its rooms as they come)
 	if (ui_is_app(A_NET)) net_view_refresh();
+	if (ui_is_app(A_SONDE)) sonde_ui_tick(ms);
+	if (ui_is_app(A_ISM433)) ism_ui_tick(ms);
 	call_tick(ms);
 }
 
