@@ -43,6 +43,7 @@ static void t_pin_write(int pin, int v)
 static int t_pin_get(int pin) { if (pin == PIN_FD_DATA && reading) return (rdval >> rdbit) & 1; return pins[pin & 127]; }
 void delay_us(uint32_t us) { (void)us; }
 void delay_ms(uint32_t ms) { (void)ms; }
+static uint32_t t_ticks; uint32_t board_ticks(void) { return (t_ticks += 28u); }
 uint32_t irq_off(void) { return 0; }
 void irq_restore(uint32_t p) { (void)p; }
 static uint32_t t_ms; uint32_t millis(void) { return t_ms; }	// 1.5 (PR #86): the transmit time counted for the 50 % limit
