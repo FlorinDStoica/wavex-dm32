@@ -58,4 +58,8 @@ check "Pager: its channel and the capcode filter" "open:212 t:300 watchkeys p2 t
 check "Apps screen, turning the page (0, Up, Down from the dock)" "t:300 ok t:300 watchkeys 0 t:300 0 t:300 0 t:300 up t:300 up t:300 down t:300 down t:300 down t:300 down"
 check "Apps screen, the page with MESSAGES' red badge" "myid:1234567 dmrmsg:2431111,1234567,0,HI t:300 ok t:300 watchkeys 0 t:300 0 t:300 0 t:300 0"
 check "FM radio, a preset tuned" "open:211 t:300 ok t:300 # t:300 p2 # t:3000 * t:300 watchkeys ok t:2000"
+check "ISM433 monitor live refresh and channel step" "open:253 t:300 watchkeys down t:300 up t:1500"
+check "ISM433 channels menu scroll" "open:253 # t:200 watchkeys down t:200 down t:200 up"
+check "ISM433 config menu scroll and toggle" "open:253 ok t:200 watchkeys down t:200 down t:200 ok t:200 up"
+check "ISM433 history scroll" "open:253 ismair:nexus down ismair:oregon p1 t:200 watchkeys down t:200 up t:1200"
 echo "$n checks, $fails failed"; [ $fails = 0 ]

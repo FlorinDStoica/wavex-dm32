@@ -32,7 +32,7 @@ FAST    = src/fsk4.c src/p25.c src/p25fec.c src/p25tx.c src/phy.c src/nxdn.c src
           src/analog.c src/gfx.c src/c2/codec2_fixed_3200.c src/c2/codec2_hifi_3200_dec.c \
           src/mbe/mbe2400.c src/mbe/mbe2400_frame.c src/mbe/mbe_dsp.c src/mbe/mbe_est.c src/mbe/mbe_q.c \
           src/mbe/mbe_synth.c src/mbe/golay.c src/mbe/imbe_enc.c src/mbe/imbe_dec.c \
-          src/sonde/sonde_modem.c src/sonde/sonde_vaisala.c src/sonde/sonde_dfm.c src/sonde/sonde_imet.c src/sonde/sonde_intl.c src/ism/ism433_bits.c src/ism/ism433_dec.c
+          src/sonde/sonde_modem.c src/sonde/sonde_vaisala.c src/sonde/sonde_dfm.c src/sonde/sonde_imet.c src/sonde/sonde_intl.c src/ism/ism433.c src/ism/ism433_bits.c src/ism/ism433_dec.c
 FASTOBJ = $(patsubst src/%.c,build/fast/%.o,$(FAST))
 # 1.7: dPMR transmit, and the channel coding it shares with the receiver
 SRC    += src/dpmrfec.c src/dpmrtx.c

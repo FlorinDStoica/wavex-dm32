@@ -75,7 +75,7 @@ static const int16_t ism_sph[3][8] = {
 
 // ---- RX PCM Slicer State (24 kHz interpolated) ----
 static volatile uint8_t rx_pcm_ready, rx_pcm_cap_idx, rx_pcm_ready_idx, rx_pcm_from_wrap;
-static int32_t  s_pk, s_dc, s_amp, s_base, s_mad, s_lp0, s_lp1;
+static int32_t  s_pk, s_dc, s_amp, s_base, s_mad;
 static int32_t  s_prev;
 static uint8_t  s_lvl, s_inv;
 static uint32_t s_samp_idx;
@@ -85,12 +85,12 @@ static uint32_t rssi_ms, scan_ms;
 static uint8_t  scan_idx, last_dec_src;
 
 // ---- Fast RSSI Envelope Slicer State (portable) ----
-#define ISM_T3_POLL_US     100u	// 10 kHz RSSI poll (one-shot re-armed; zero T2 contention)
-#define ISM_MIN_MARK_US    150u	// reject single-sample <=100 us glitches while keeping 200-208 us short pulses
+#define ISM_T3_POLL_US     125u	// 8 kHz RSSI poll (one-shot re-armed; zero T2 contention)
+#define ISM_MIN_MARK_US    150u	// reject single-sample <=125 us glitches while keeping 200-208 us short pulses
 #define ISM_PCM_MIN_MARK   90u	// preserve 200 us Acurite/LaCrosse pulses quantized at 8 kHz
 #define ISM_RSSI_MIN_SNR   12u	// 6.0 dB minimum peak-to-floor span (0.5 dB/LSB)
-#define ISM_RSSI_PK_DIV    32u	// decay peak by 0.5 dB every 32 ticks (~3.2 ms -> 0.16 dB/ms)
-#define ISM_RSSI_FL_DIV    52u	// raise floor by 0.5 dB every 52 ticks (~5.2 ms)
+#define ISM_RSSI_PK_DIV    25u	// decay peak by 0.5 dB every 25 ticks (~3.1 ms -> 0.16 dB/ms)
+#define ISM_RSSI_FL_DIV    42u	// raise floor by 0.5 dB every 42 ticks (~5.25 ms)
 
 #ifdef ISM_DEBUG_TRACE
 #define ISM_TRACE_N 256
@@ -318,8 +318,9 @@ static void t3_rx_isr(void)
 	uint32_t d_ticks = now_ticks - fc_last_ticks;
 	fc_last_ticks = now_ticks;
 	fc_tick_rem += d_ticks;
-	uint32_t dt_us = fc_tick_rem / 84u;
-	fc_tick_rem %= 84u;
+	uint32_t dt_us = (uint32_t)(((uint64_t)fc_tick_rem * 51130563ULL) >> 32);
+	fc_tick_rem -= dt_us * 84u;
+	if (fc_tick_rem >= 84u) { dt_us++; fc_tick_rem -= 84u; }
 	ism433_rx_rssi_sample(raw, dt_us);
 	// Re-arm as one-shot: guarantees main loop always gets breathing room between samples
 	T3(0x00) = 84u * ISM_T3_POLL_US;
@@ -372,7 +373,7 @@ static void rx_reset_slicer(void)
 	rx_rssi_ready = 0;
 	rx_rssi_peak_raw = 0;
 	s_pk = 0; s_dc = 0; s_amp = 0;
-	s_base = 0; s_mad = 60; s_lp0 = 0; s_lp1 = 0;
+	s_base = 0; s_mad = 60;
 	s_prev = 0; s_lvl = 0; s_inv = 0;
 	s_samp_idx = 0; s_edge_samp = 0; s_edge_frac = 0;
 	s_cur_mark = 0;
@@ -456,7 +457,8 @@ static void pcm_push_sample(int32_t s, int is_fsk, uint32_t dt_num, uint32_t dt_
 {
 	ism_ws_t *ws = ws_ptr();
 	ism_pulse_data_t *cap = &ws->rx_pcm_buf[rx_pcm_cap_idx];
-	uint32_t gap_us = (uint32_t)(((uint64_t)(s_samp_idx - s_edge_samp) * (uint64_t)dt_num) / (uint64_t)dt_den);
+	uint32_t gap_samps = s_samp_idx - s_edge_samp;
+	uint32_t idle_samps = (dt_den == 1u) ? 120u : 360u;	// 15000 us at 8 kHz (120) or 24 kHz (360)
 
 	int32_t sig = s;
 	int32_t thr = 0, hyst = 0;
@@ -475,28 +477,24 @@ static void pcm_push_sample(int32_t s, int is_fsk, uint32_t dt_num, uint32_t dt_
 		if (!s_lvl && s > thr + hyst) { want = 1u; cross_thr = thr + hyst; }
 		else if (s_lvl && s < thr - hyst) { want = 0u; cross_thr = thr - hyst; }
 	} else {
-		// Lightweight [1, 6, 1] / 8 smoother (no signed left-shift UB)
-		int32_t sf = (s_lp0 + s_lp1 * 2 + s_lp1 * 2 + s_lp1 * 2 + s) >> 3;
-		s_lp0 = s_lp1;
-		s_lp1 = s;
-		s = sf;
-
 		if (s_samp_idx == 0) { s_base = s; s_mad = 60; s_inv = 0; s_pk = 1000; }
 		if (s_lvl == 0u) {
-			s_base += (s - s_base) >> 8;
-			if (gap_us > 15000u) {
+			if (gap_samps > idle_samps) {
+				s_base += (s - s_base) >> 6;
 				int32_t ad = s - s_base;
 				if (ad < 0) ad = -ad;
-				s_mad += (ad - s_mad) >> 8;
+				s_mad += (ad - s_mad) >> 6;
+			} else {
+				s_base += (s - s_base) >> 10;
 			}
 		} else {
-			s_base += (s - s_base) >> 13;
+			s_base += (s - s_base) >> 11;
 		}
 
 		int32_t ex = s - s_base;
 		if (s_lvl == 0u && cap->num_pulses == 0u) {
 			int32_t enter_thr = (ism_cfg.ook_thr_mode == 1) ? 1200 : ((s_mad * 9) >> 1);
-			if (enter_thr < 800) enter_thr = 800;	// above windowed-sinc pre-ringing (~16%)
+			if (enter_thr < 600) enter_thr = 600;
 			if (ex > enter_thr) {
 				s_inv = 0;
 				s_pk = ex;
@@ -520,7 +518,7 @@ static void pcm_push_sample(int32_t s, int is_fsk, uint32_t dt_num, uint32_t dt_
 				hyst = 200;
 			} else {
 				if (v > s_pk) s_pk += (v - s_pk) >> 2;
-				else          s_pk -= (s_pk - v) >> 10;
+				else          s_pk -= (s_pk - v) >> 8;
 				if (s_pk < 1000) s_pk = 1000;
 				thr = s_pk >> 1;
 				hyst = s_pk >> 3;
@@ -538,8 +536,10 @@ static void pcm_push_sample(int32_t s, int is_fsk, uint32_t dt_num, uint32_t dt_
 		if (frac_q < 0) frac_q = 0;
 		if (frac_q > (int32_t)dt_num) frac_q = (int32_t)dt_num;
 		uint32_t frac_u = (uint32_t)frac_q;
-		int64_t dur_num = (int64_t)(s_samp_idx - s_edge_samp) * (int64_t)dt_num + (int64_t)frac_q - (int64_t)s_edge_frac;
-		int32_t dur_i = (int32_t)(dur_num / (int64_t)dt_den);
+		uint32_t ds = s_samp_idx - s_edge_samp;
+		if (ds > 2000u) ds = 2000u;	// clamp before multiply (> 83 ms) so 32-bit math never overflows
+		int32_t dur_num = (int32_t)(ds * dt_num) + frac_q - (int32_t)s_edge_frac;
+		int32_t dur_i = (dt_den == 1u) ? dur_num : (int32_t)(((int64_t)dur_num * 21846) >> 16);
 		if (dur_i < 0) dur_i = 0;
 		if (dur_i > 65000) dur_i = 65000;
 		uint32_t dur_us = (uint32_t)dur_i;
@@ -558,7 +558,7 @@ static void pcm_push_sample(int32_t s, int is_fsk, uint32_t dt_num, uint32_t dt_
 		s_edge_samp = s_samp_idx;
 		s_edge_frac = frac_u;
 	} else if (s_lvl == 0u && !rx_pcm_ready) {
-		if (gap_us > 15000u) {
+		if (gap_samps > idle_samps) {
 			if (cap->num_pulses >= 12u) {
 				uint16_t idx = cap->num_pulses;
 				if (s_cur_mark >= min_mark && idx < ISM_MAX_PULSES) {
@@ -601,13 +601,19 @@ void ism433_rx_samples(const int16_t *pcm, int n)
 	int is_fsk = (ch->mod_type == ISM_MOD_2FSK);
 	ism_ws_t *ws = ws_ptr();
 
-	for (int i = 0; i < n; i++) {
-		for (int k = 0; k < 7; k++) ws->interp_hist[k] = ws->interp_hist[k + 1];
-		ws->interp_hist[7] = pcm[i];
-		for (int p = 0; p < 3; p++) {
-			int32_t acc = 0;
-			for (int k = 0; k < 8; k++) acc += (int32_t)ws->interp_hist[k] * ism_sph[p][k];
-			pcm_push_sample(acc >> 14, is_fsk, 125u, 3u);
+	if (is_fsk) {
+		for (int i = 0; i < n; i++) {
+			for (int k = 0; k < 7; k++) ws->interp_hist[k] = ws->interp_hist[k + 1];
+			ws->interp_hist[7] = pcm[i];
+			for (int p = 0; p < 3; p++) {
+				int32_t acc = 0;
+				for (int k = 0; k < 8; k++) acc += (int32_t)ws->interp_hist[k] * ism_sph[p][k];
+				pcm_push_sample(acc >> 14, 1, 125u, 3u);
+			}
+		}
+	} else {
+		for (int i = 0; i < n; i++) {
+			pcm_push_sample((int32_t)pcm[i], 0, 125u, 1u);
 		}
 	}
 }
